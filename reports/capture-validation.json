@@ -1,0 +1,28 @@
+{
+  "capture": "/mnt/f/riscv_k3\u5f00\u53d1/artifacts/synthetic_capture",
+  "lidar": {
+    "hz": 9.999987122015538,
+    "mean_period_ms": 100.00012878001047,
+    "jitter_ms": 0.14223514848320443,
+    "min_period_ms": 99.71744159384458,
+    "max_period_ms": 100.31734657590773
+  },
+  "imu": {
+    "hz": 200.0008615729937,
+    "mean_period_ms": 4.999978460767946,
+    "jitter_ms": 0.054612619131617995,
+    "min_period_ms": 4.832821000000043,
+    "max_period_ms": 5.160052999999998
+  },
+  "camera": {
+    "hz": 30.015510653403847,
+    "mean_period_ms": 33.316108179775284,
+    "jitter_ms": 0.6733027956416194,
+    "min_period_ms": 31.701859,
+    "max_period_ms": 34.841644
+  },
+  "frames": 30,
+  "points_per_frame": 20000,
+  "measured_lidar_imu_offset_ms": 2.499999999999952,
+  "result": "PASS"
+}

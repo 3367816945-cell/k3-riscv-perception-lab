@@ -1,0 +1,58 @@
+{
+  "decision_date": "2026-11-12",
+  "perception_owner": "K3",
+  "control_owner": "Unitree controller",
+  "k3_responsibilities": [
+    "LiDAR-inertial odometry",
+    "local 3D mapping",
+    "obstacle geometry extraction",
+    "camera semantic perception",
+    "sensor time synchronization",
+    "traversability and candidate foothold estimation"
+  ],
+  "k3_non_goals": [
+    "joint control",
+    "motor control",
+    "gait generation",
+    "hard real-time emergency stop"
+  ],
+  "outputs": [
+    {
+      "topic": "/perception/odometry",
+      "required_rate_hz": 10.0,
+      "max_age_ms": 200
+    },
+    {
+      "topic": "/perception/local_map",
+      "required_rate_hz": 5.0,
+      "max_age_ms": 500
+    },
+    {
+      "topic": "/perception/traversability",
+      "required_rate_hz": 5.0,
+      "max_age_ms": 500
+    },
+    {
+      "topic": "/perception/obstacles",
+      "required_rate_hz": 5.0,
+      "max_age_ms": 500
+    },
+    {
+      "topic": "/perception/footholds",
+      "required_rate_hz": 5.0,
+      "max_age_ms": 300
+    },
+    {
+      "topic": "/perception/health",
+      "required_rate_hz": 1.0,
+      "max_age_ms": 2000
+    }
+  ],
+  "safety_rules": [
+    "Unitree controller never depends on K3 for balancing or emergency stop.",
+    "Perception commands are advisory and must expire.",
+    "Unitree controller may reject any candidate based on its own state.",
+    "A stale or unhealthy perception node must trigger a control-side fallback."
+  ]
+}
+

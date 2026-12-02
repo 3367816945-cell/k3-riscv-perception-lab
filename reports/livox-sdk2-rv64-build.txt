@@ -1,0 +1,13 @@
+Livox SDK2 RISC-V cross-compilation
+timestamp_utc=2026-11-12T17:29:38+08:00
+source=/mnt/f/riscv_k3开发/third_party/Livox-SDK2
+
+/mnt/f/riscv_k3开发/build/livox-sdk2-rv64/sdk_core/liblivox_lidar_sdk_shared.so
+/mnt/f/riscv_k3开发/build/livox-sdk2-rv64/sdk_core/liblivox_lidar_sdk_shared.so: ELF 64-bit LSB shared object, UCB RISC-V, RVC, double-float ABI, version 1 (GNU/Linux), dynamically linked, BuildID[sha1]=4126c1f55034568f0e4212ca5b8638719540368d, not stripped
+/mnt/f/riscv_k3开发/build/livox-sdk2-rv64/sdk_core/liblivox_lidar_sdk_static.a
+/mnt/f/riscv_k3开发/build/livox-sdk2-rv64/sdk_core/liblivox_lidar_sdk_static.a: current ar archive
+
+/mnt/f/riscv_k3开发/build/livox-sdk2-rv64/samples/livox_lidar_quick_start/livox_lidar_quick_start: ELF 64-bit LSB pie executable, UCB RISC-V, RVC, double-float ABI, version 1 (GNU/Linux), dynamically linked, interpreter /lib/ld-linux-riscv64-lp64d.so.1, BuildID[sha1]=75520e680ec8e5c15a1944dd46a41fb88672ca41, for GNU/Linux 4.15.0, not stripped
+  Class:                             ELF64
+  Type:                              DYN (Position-Independent Executable file)
+  Machine:                           RISC-V

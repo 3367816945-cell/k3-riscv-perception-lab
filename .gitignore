@@ -1,0 +1,49 @@
+# Local build products and caches
+build/
+install/
+log/
+cache/
+third_party/
+wsl/
+reports/generated/
+reports/*.log
+reports/*/platform.txt
+reports/*/platform_probe
+reports/*/ros2.txt
+reports/bootstrap.complete
+.venv/
+__pycache__/
+*.pyc
+
+# Sensor datasets and generated artifacts
+artifacts/*
+!artifacts/.gitkeep
+*.pcap
+*.bin
+*.pcd
+*.onnx
+*.raw
+
+# Native/runtime outputs
+*.a
+*.so
+*.so.*
+*.dll
+*.dylib
+*.exe
+*.o
+*.img
+*.iso
+vm/*.qcow2
+vm/*.iso
+vm/*.part
+*.tar
+*.tar.gz
+*.zip
+
+# Editor and OS metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+

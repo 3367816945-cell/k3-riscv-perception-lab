@@ -1,0 +1,38 @@
+{
+  "capture_start_utc": "2026-11-16T16:39:37Z",
+  "capture_end_utc": "2026-11-16T16:40:08Z",
+  "target": "K1 MUSE Pi Pro",
+  "lidar": {
+    "model": "Livox Mid-360",
+    "serial_number": "<redacted>",
+    "ip": "192.168.1.102",
+    "mac": "8C:58:23:83:36:E1"
+  },
+  "probe": {
+    "duration_s": 20,
+    "point_packets": 41669,
+    "point_samples": 4000224,
+    "point_bytes": 57503220,
+    "average_point_rate_hz": 200011.2,
+    "imu_packets": 4001,
+    "imu_samples": 4001,
+    "average_imu_rate_hz": 200.05,
+    "exit_code": 0
+  },
+  "capture": {
+    "duration_s": 10,
+    "points": 2000352,
+    "file_bytes": 32005824,
+    "sha256": "19d55013cada633e3494ccae61ca08f69de01ba821b9583bff593bfff3dd8e4d",
+    "exit_code": 0
+  },
+  "thermal_c_c": {
+    "cluster0": 58,
+    "cluster1": 58
+  },
+  "memory": {
+    "total_gib": 7.7,
+    "used_gib": 1.0,
+    "available_gib": 6.7
+  }
+}

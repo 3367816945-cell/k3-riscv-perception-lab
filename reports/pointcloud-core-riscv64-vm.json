@@ -1,0 +1,12 @@
+{
+  "implementation": "portable-kdtree",
+  "source_points": 20000,
+  "filtered_points": 5563,
+  "map_points": 5131,
+  "frames": 5,
+  "frame_ms": {"mean": 105.120, "p50": 103.794, "p95": 116.030, "max": 116.030},
+  "filter_ms": {"mean": 10.256, "p95": 15.302},
+  "knn_ms": {"mean": 13.112, "p95": 13.977},
+  "normals_ms": {"mean": 70.964, "p95": 73.193},
+  "resident_memory_mib": 2.293
+}

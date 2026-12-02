@@ -1,0 +1,75 @@
+{
+  "schema": "vgicp-probe-cross-platform-v1",
+  "dataset": "static_room_async_20261117",
+  "frames": 600,
+  "iterations": 1855,
+  "map_voxels": 6761,
+  "numerical_equivalence": {
+    "trajectory_sha256_match": true,
+    "iterations_sha256_match": true,
+    "map_sha256_match": true,
+    "trajectory_sha256": "8c95b02eb50fc52eff81c95bd5cb6961cf286d4f86c6e4b9d77cbd3e84f6a9e2",
+    "iterations_sha256": "95a1adb00288539c31c390aa50c19ebc8f5bda1fe0428034b9f80aa27398a0b1",
+    "map_sha256": "738d28b6e66fce8704978d802526b9a923e265967c6060cafd4a77b9b6ff8402"
+  },
+  "x86_64": {
+    "cpu": "AMD Ryzen 9 8945HX",
+    "environment": "WSL2, single thread pinned to CPU 0",
+    "frame_stage_sum_ms": {"p50": 14.6996, "p95": 18.717, "p99": 20.8953},
+    "compute_o1_o9_ms": {"p50": 9.58458, "p95": 13.0608, "p99": 15.2672},
+    "matching_o2_o9_ms": {"p50": 8.74868, "p95": 12.3089, "p99": 14.518},
+    "iteration_stage_ms": {
+      "O2": {"p50": 1.02566, "p95": 2.05137, "p99": 2.25727},
+      "O3": {"p50": 0.676076, "p95": 0.952452, "p99": 1.10746},
+      "O4": {"p50": 0.150326, "p95": 0.435789, "p99": 0.545467},
+      "O5": {"p50": 0.032863, "p95": 0.279532, "p99": 0.374092},
+      "O6": {"p50": 0.565977, "p95": 0.702517, "p99": 0.842803},
+      "O7": {"p50": 0.007514, "p95": 0.013356, "p99": 0.017433},
+      "O8": {"p50": 0.00006, "p95": 0.00013, "p99": 0.00019}
+    }
+  },
+  "k1": {
+    "cpu": "SpacemiT X60",
+    "environment": "native riscv64 Bianbu, single thread pinned to CPU 0",
+    "wall_time_s": 75.39,
+    "wall_time_per_frame_ms": 125.65,
+    "max_rss_kb": 12472,
+    "frame_stage_sum_ms": {"p50": 121.214, "p95": 155.537, "p99": 182.058},
+    "compute_o1_o9_ms": {"p50": 112.371, "p95": 146.3, "p99": 173.106},
+    "matching_o2_o9_ms": {"p50": 100.193, "p95": 133.96, "p99": 161.019},
+    "iteration_stage_ms": {
+      "O2": {"p50": 16.9769, "p95": 20.2144, "p99": 21.6106},
+      "O3": {"p50": 5.51833, "p95": 6.24233, "p99": 6.45671},
+      "O4": {"p50": 1.18242, "p95": 2.0605, "p99": 2.15133},
+      "O5": {"p50": 0.906209, "p95": 1.36933, "p99": 1.42388},
+      "O6": {"p50": 6.83371, "p95": 7.02542, "p99": 7.157},
+      "O7": {"p50": 0.072833, "p95": 0.0775, "p99": 0.115333},
+      "O8": {"p50": 0.001541, "p95": 0.001917, "p99": 0.002125}
+    }
+  },
+  "k1_vs_x86": {
+    "frame_p50_ratio": 8.246,
+    "frame_p95_ratio": 8.31,
+    "compute_p95_ratio": 11.20,
+    "matching_p95_ratio": 10.88
+  },
+  "budget_status_on_k1": {
+    "frame_p95_le_90ms": false,
+    "O0_p95_le_8ms": false,
+    "O1_p95_le_5ms": false,
+    "O2_p95_le_8ms": false,
+    "O3_p95_le_4ms": false,
+    "O4_p95_le_3ms": true,
+    "O5_p95_le_3ms": true,
+    "O6_p95_le_2ms": false,
+    "O7_p95_le_0_2ms": true,
+    "O8_p95_le_0_3ms": true,
+    "O9_p95_le_6ms": true
+  },
+  "notes": [
+    "K1 is a compatibility probe, not the K3 performance target.",
+    "The first timing implementation double-counted previous-frame compute inside O0 at a frame boundary; this was fixed before the reported numbers.",
+    "All stage totals now use CLOCK_MONOTONIC_RAW on Linux and are consistent with external wall time.",
+    "Translational deskew, hardware timestamps, RVV kernels, multithreading, and NPU offload are not yet implemented."
+  ]
+}

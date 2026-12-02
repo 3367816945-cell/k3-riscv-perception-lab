@@ -1,0 +1,21 @@
+{
+  "timestamp_utc": "2026-09-27T10:18:52Z",
+  "hostname": "spacemit-k1-x-MUSE-Pi-Pro-board",
+  "os": "Linux 6.6.63",
+  "machine": "riscv64",
+  "architecture": "riscv64",
+  "compile_isa": "rv64_a_f_d_c_v",
+  "kernel_isa": "rv64imafdcv_zicbom_zicboz_zicntr_zicond_zicsr_zifencei_zihintpause_zihpm_zfh_zfhmin_zca_zcd_zba_zbb_zbc_zbs_zkt_zve32f_zve32x_zve64d_zve64f_zve64x_zvfh_zvfhmin_zvkt_sscofpmf_sstc_svinval_svnapot_svpbmt_ime",
+  "cpu_model": "Spacemit(R) X60",
+  "hardware_threads": 8,
+  "pointer_bits": 64,
+  "total_ram_gib": 7.665,
+  "free_disk_gib_at_cwd": 47.374,
+  "quick_mode": false,
+  "rvv_execution": "PASS",
+  "benchmarks": {
+    "sequential_memory_gib_s": 4.496,
+    "dependent_random_access_mops": 159.539,
+    "pointcloud_proxy_fps": 154.977
+  }
+}

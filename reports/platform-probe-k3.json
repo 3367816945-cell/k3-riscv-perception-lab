@@ -1,0 +1,61 @@
+{
+  "schema": "platform-probe-v1",
+  "board": "SpacemiT K3 Pico-ITX",
+  "detected_via": "USB OTG ADB Linux shell",
+  "os": "Bianbu 4.0.8",
+  "kernel": "6.18.3-generic",
+  "machine": "riscv64",
+  "cpu_report": "SpacemiT A100 / X100, 16 CPUs",
+  "hardware_threads": 16,
+  "total_ram_gib": 15.595,
+  "free_disk_gib": 104.876,
+  "compile_isa": "rv64_a_f_d_c_v",
+  "kernel_isa": "rv64imafdcvh_zicbom_zicbop_zicboz_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_zaamo_zalrsc_zawrs_zfa_zfbfmin_zfh_zfhmin_zca_zcb_zcd_zcmop_zba_zbb_zbc_zbs_zkt_zvbb_zvbc_zve32f_zve32x_zve64d_zve64f_zve64x_zvfbfmin_zvfbfwma_zvfh_zvfhmin_zvkb_zvkg_zvkned_zvknhb_zvksed_zvksh_zvkt_smaia_smstateen_ssaia_sscofpmf_ssnpm_sstc_svade_svinval_svnapot_svpbmt_sdtrig",
+  "rvv_execution": "PASS",
+  "benchmarks": {
+    "sequential_memory_gib_s": 5.227,
+    "dependent_random_access_mops": 266.168,
+    "pointcloud_proxy_fps": 1050.823
+  },
+  "network": {
+    "end0": "1GbE, down",
+    "enP2p1s0": "RTL8127 10GbE, down",
+    "wlP4p1s0": "RTL8852BE Wi-Fi 6, down",
+    "ssh_socket": "enabled and listening on port 22"
+  },
+  "gpu": {
+    "renderer": "PowerVR B-Series BXM-4-64",
+    "opengl_es": "3.2",
+    "opencl_icd": "IMG.icd -> libPVROCL.so"
+  },
+  "npu": {
+    "devices": ["/dev/ai_dma", "/dev/aidma_list", "/dev/udma", "/dev/dma_msi"],
+    "driver": "ai_dma_dev",
+    "compatible": "ai-dma-dev",
+    "userland_runtime_verified": false
+  },
+  "toolchain": {
+    "gcc": "15.2.0",
+    "g++": "15.2.0",
+    "python": "3.14.4",
+    "cmake": false,
+    "ninja": false,
+    "ros2": false,
+    "colcon": false
+  },
+  "thermal_c": {
+    "cluster0": 39,
+    "cluster1": 36,
+    "cluster2": 37,
+    "cluster3": 35,
+    "gpu": 37,
+    "top": 37,
+    "vpu": 35,
+    "fan_rpm": 2429
+  },
+  "clock": {
+    "system_date": "2026-10-13",
+    "rtc": "unavailable",
+    "ntp_synchronized": false
+  }
+}

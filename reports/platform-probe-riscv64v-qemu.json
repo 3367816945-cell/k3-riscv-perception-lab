@@ -1,0 +1,20 @@
+{
+  "timestamp_utc": "2026-11-12T08:58:40Z",
+  "hostname": "<redacted>",
+  "os": "Linux 6.6.87.2-microsoft-standard-WSL2",
+  "machine": "riscv64",
+  "architecture": "riscv64",
+  "compile_isa": "rv64_a_f_d_c_v",
+  "kernel_isa": "unavailable",
+  "cpu_model": "AMD Ryzen 9 8945HX with Radeon Graphics",
+  "hardware_threads": 8,
+  "pointer_bits": 64,
+  "total_ram_gib": 27.408,
+  "free_disk_gib_at_cwd": 279.543,
+  "quick_mode": true,
+  "benchmarks": {
+    "sequential_memory_gib_s": 0.000,
+    "dependent_random_access_mops": 0.000,
+    "pointcloud_proxy_fps": 0.000
+  }
+}

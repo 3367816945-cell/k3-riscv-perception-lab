@@ -1,0 +1,79 @@
+{
+  "schema": "vgicp-probe-cross-platform-v2",
+  "dataset": "static_room_async_20261117",
+  "frames": 600,
+  "iterations": 1855,
+  "map_voxels": 6761,
+  "numerical_equivalence": {
+    "x86_vs_k1": {
+      "trajectory": true,
+      "iterations": true,
+      "map": true
+    },
+    "x86_vs_k3": {
+      "trajectory": true,
+      "iterations": true,
+      "map": true
+    },
+    "trajectory_sha256": "8c95b02eb50fc52eff81c95bd5cb6961cf286d4f86c6e4b9d77cbd3e84f6a9e2",
+    "iterations_sha256": "95a1adb00288539c31c390aa50c19ebc8f5bda1fe0428034b9f80aa27398a0b1",
+    "map_sha256": "738d28b6e66fce8704978d802526b9a923e265967c6060cafd4a77b9b6ff8402"
+  },
+  "x86_64": {
+    "cpu": "AMD Ryzen 9 8945HX",
+    "frame_ms": {"p50": 14.6996, "p95": 18.717, "p99": 20.8953},
+    "compute_ms": {"p50": 9.58458, "p95": 13.0608, "p99": 15.2672}
+  },
+  "k1": {
+    "cpu": "SpacemiT X60",
+    "wall_time_s": 75.39,
+    "frame_ms": {"p50": 121.214, "p95": 155.537, "p99": 182.058},
+    "compute_ms": {"p50": 112.371, "p95": 146.3, "p99": 173.106}
+  },
+  "k3": {
+    "cpu": "SpacemiT K3 A100/X100, 16 CPUs",
+    "wall_time_s": 30.806,
+    "average_wall_ms_per_frame": 51.343,
+    "frame_ms": {"p50": 49.6284, "p95": 63.7122, "p99": 74.7312, "max": 76.7888},
+    "compute_ms": {"p50": 44.9674, "p95": 59.0565, "p99": 70.3635, "max": 71.8917},
+    "matching_ms": {"p50": 41.1295, "p95": 55.1231, "p99": 66.4995, "max": 68.5055},
+    "iteration_stage_ms": {
+      "O1_source_voxelization": {"p50": 3.85783, "p95": 4.21904, "p99": 4.30446},
+      "O2_active_map_query": {"p50": 5.01546, "p95": 6.10062, "p99": 6.37237},
+      "O3_sort_aggregate": {"p50": 5.09346, "p95": 5.47408, "p99": 5.57583},
+      "O4_covariance_mahalanobis": {"p50": 1.63279, "p95": 1.73225, "p99": 1.76071},
+      "O5_residual_jacobian": {"p50": 0.113458, "p95": 0.469834, "p99": 0.48725},
+      "O6_hessian": {"p50": 1.05025, "p95": 1.22892, "p99": 1.41688},
+      "O7_solve": {"p50": 0.03325, "p95": 0.0385, "p99": 0.040375},
+      "O8_state_update": {"p50": 0.000459, "p95": 0.000667, "p99": 0.000791},
+      "O9_map_commit": {"p50": 1.56204, "p95": 1.6455, "p99": 1.70171}
+    }
+  },
+  "speed_ratios": {
+    "k3_vs_k1_frame_p50": 0.4094,
+    "k3_vs_k1_frame_p95": 0.4096,
+    "k3_vs_k1_compute_p95": 0.4037,
+    "k3_vs_x86_frame_p95": 3.404,
+    "k3_vs_x86_compute_p95": 4.521
+  },
+  "budget_status_on_k3": {
+    "frame_p95_le_90ms": true,
+    "frame_p99_le_100ms": true,
+    "O0_p95_le_8ms": true,
+    "O1_p95_le_5ms": true,
+    "O2_p95_le_8ms": true,
+    "O3_p95_le_4ms": false,
+    "O4_p95_le_3ms": true,
+    "O5_p95_le_3ms": true,
+    "O6_p95_le_2ms": true,
+    "O7_p95_le_0_2ms": true,
+    "O8_p95_le_0_3ms": true,
+    "O9_p95_le_6ms": true
+  },
+  "notes": [
+    "All platforms consumed the exact same points.bin and imu.bin dataset.",
+    "The three-platform outputs are byte-identical for trajectory, iteration numerics, and final map.",
+    "This is a single-thread CPU reference with gyro-only rotational deskew.",
+    "K3 still needs multithreading, RVV kernels, NPU, camera, and real motion-data validation."
+  ]
+}

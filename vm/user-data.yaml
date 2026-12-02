@@ -1,0 +1,20 @@
+#cloud-config
+hostname: rv64-lab
+manage_etc_hosts: true
+users:
+  - name: k3
+    gecos: K3 Lab
+    groups: [sudo]
+    shell: /bin/bash
+    plain_text_passwd: k3lab
+    lock_passwd: false
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+ssh_pwauth: true
+package_update: false
+write_files:
+  - path: /etc/systemd/system/ssh.service.d/10-k3-hostkeys.conf
+    permissions: "0644"
+    content: |
+      [Service]
+      ExecStartPre=/usr/bin/ssh-keygen -A
+

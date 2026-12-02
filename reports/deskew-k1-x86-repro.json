@@ -1,0 +1,27 @@
+{
+  "schema": "livox-offline-deskew-repro-v1",
+  "dataset": "static_room_async_20261117",
+  "frames_checked": 2,
+  "x86_vs_k1_sha256_match": true,
+  "frame_0": {
+    "packets": 210,
+    "points": 20160,
+    "max_rotation_deg": 0.092,
+    "raw_vs_deskew_mean_m": 0.001532,
+    "raw_vs_deskew_p95_m": 0.004440,
+    "raw_vs_deskew_max_m": 0.012371,
+    "pcd_sha256": "6b1493bb8ad2b26e1c24cb7efc588e47c14eddada6e36219fd18fb6facceff03"
+  },
+  "frame_1": {
+    "packets": 208,
+    "points": 19968,
+    "max_rotation_deg": 0.089,
+    "raw_vs_deskew_mean_m": 0.001852,
+    "raw_vs_deskew_p95_m": 0.005328,
+    "raw_vs_deskew_max_m": 0.015202,
+    "pcd_sha256": "13c4955bcd6b48b4eb75a26fdb09a46985440f5a51612022aa330575b340e75b"
+  },
+  "method": "gyro-only-rotation",
+  "translation_compensated": false,
+  "hardware_timestamps_available": false
+}

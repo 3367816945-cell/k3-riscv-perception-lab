@@ -1,0 +1,61 @@
+{
+  "schema": "vgicp-probe-baseline-v1",
+  "implementation": "x86-single-thread-reference",
+  "dataset": "static_room_async_20261117",
+  "dataset_duration_s": 60.0,
+  "frame_ms": 100,
+  "source_leaf_m": 0.15,
+  "map_leaf_m": 0.25,
+  "neighbors_requested": 7,
+  "max_iterations": 5,
+  "frames": 600,
+  "skipped_partial_frames": 1,
+  "iterations": 1855,
+  "mean_raw_points": 20000.96,
+  "mean_source_voxels": 4262.03,
+  "mean_correspondences": 4261.32,
+  "mean_candidate_voxels": 13.0193,
+  "mean_selected_neighbors": 6.9537,
+  "mean_iterations": 3.0917,
+  "map_voxels": 6761,
+  "static_final_translation_m": 0.007419,
+  "static_final_rotation_deg": 0.072539,
+  "frame_stage_sum_ms": {
+    "p50": 14.6996,
+    "p95": 18.717,
+    "p99": 20.8953
+  },
+  "compute_o1_o9_ms": {
+    "p50": 9.58458,
+    "p95": 13.0608,
+    "p99": 15.2672
+  },
+  "matching_o2_o9_ms": {
+    "p50": 8.74868,
+    "p95": 12.3089,
+    "p99": 14.518
+  },
+  "iteration_stage_ms": {
+    "O2_active_map_query": {"p50": 1.02566, "p95": 2.05137, "p99": 2.25727},
+    "O3_sort_aggregate": {"p50": 0.676076, "p95": 0.952452, "p99": 1.10746},
+    "O4_covariance_mahalanobis": {"p50": 0.150326, "p95": 0.435789, "p99": 0.545467},
+    "O5_residual_jacobian": {"p50": 0.032863, "p95": 0.279532, "p99": 0.374092},
+    "O6_hessian": {"p50": 0.565977, "p95": 0.702517, "p99": 0.842803},
+    "O7_solve": {"p50": 0.007514, "p95": 0.013356, "p99": 0.017433}
+  },
+  "condition_median": 6.1913,
+  "deterministic_repeat": {
+    "trajectory_sha256_match": true,
+    "iterations_sha256_match": true,
+    "map_sha256_match": true,
+    "runs": 3
+  },
+  "limitations": [
+    "Only gyro-based rotational deskew is implemented.",
+    "Translational motion compensation is not implemented.",
+    "Hardware timestamps are unavailable with Mid-360 time_type=0.",
+    "O0 timing includes WSL virtual-file-system I/O and is not a hardware baseline.",
+    "Static data validates stability and determinism, not dynamic trajectory accuracy.",
+    "No RVV, multithreading, NPU, or GPU optimization has been applied."
+  ]
+}

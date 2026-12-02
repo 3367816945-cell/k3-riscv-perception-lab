@@ -1,0 +1,105 @@
+{
+  "schema": "k3-hmp-vgicp-optimization-v1",
+  "date": "2026-12-02",
+  "platform": {
+    "board": "SpacemiT K3 Pico-ITX",
+    "kernel": "6.18.3-generic",
+    "x100": {
+      "cpus": "0-7",
+      "vlenb": 32
+    },
+    "a100": {
+      "cpus": "8-15",
+      "vlenb": 128,
+      "registration": "/proc/set_ai_thread",
+      "ordinary_taskset_result": "EINVAL"
+    }
+  },
+  "microbenchmark": {
+    "x100": {
+      "fp64_fma_mupdates_s": 15907.445,
+      "fp32_fma_mupdates_s": 31869.651,
+      "memcpy_effective_gib_s": 4.961
+    },
+    "a100": {
+      "fp64_fma_mupdates_s": 14295.971,
+      "fp32_fma_mupdates_s": 57077.494,
+      "memcpy_effective_gib_s": 3.469
+    },
+    "a100_over_x100": {
+      "fp64": 0.899,
+      "fp32": 1.791,
+      "memcpy": 0.699
+    }
+  },
+  "whole_pipeline_60_frames": {
+    "x100_t1": {
+      "wall_s": 3.470952085,
+      "frame_p95_ms": 80.2862
+    },
+    "a100_t1": {
+      "wall_s": 9.630841629,
+      "frame_p95_ms": 225.427
+    },
+    "x100_t4": {
+      "wall_s": 2.752657293,
+      "frame_p95_ms": 61.8125
+    },
+    "a100_t4": {
+      "wall_s": 7.659596462,
+      "frame_p95_ms": 176.286
+    },
+    "output_hashes_equal": true
+  },
+  "final_x100_full_600_frames": {
+    "threads": 8,
+    "wall_s": 11.106058047,
+    "average_frame_ms": 18.510096745,
+    "frame_p50_ms": 17.6044,
+    "frame_p95_ms": 20.4121,
+    "frame_p99_ms": 22.9804,
+    "frame_max_ms": 24.7496,
+    "o0_p95_ms": 4.41726,
+    "o1_p95_ms": 4.127,
+    "o2_iteration_p95_ms": 1.034,
+    "o3_iteration_p95_ms": 1.01029,
+    "o4_iteration_p95_ms": 0.341667,
+    "o5_iteration_p95_ms": 0.098292,
+    "o6_iteration_p95_ms": 0.395167,
+    "o9_p95_ms": 1.59029,
+    "output_hashes": {
+      "trajectory.csv": "8C95B02EB50FC52EFF81C95BD5CB6961CF286D4F86C6E4B9D77CBD3E84F6A9E2",
+      "iterations.csv": "95A1ADB00288539C31C390AA50C19EBC8F5BDA1FE0428034B9F80AA27398A0B1",
+      "map.pcd": "738D28B6E66FCE8704978D802526B9A923E265967C6060CAFD4A77B9B6FF8402"
+    }
+  },
+  "previous_k3_baselines": {
+    "initial_single_thread": {
+      "wall_s": 30.806,
+      "frame_p95_ms": 63.71,
+      "frame_p99_ms": 74.73
+    },
+    "o3_parallel_t8": {
+      "wall_s": 24.041,
+      "frame_p95_ms": 48.55
+    }
+  },
+  "pmu_60_frames": {
+    "unordered_map": {
+      "elapsed_s": 1.434668084,
+      "task_clock_s": 4.512220985,
+      "cycles": 8881115918,
+      "instructions": 4798183242,
+      "ipc": 0.54,
+      "branch_misses_pct": 9.50
+    },
+    "flat_map": {
+      "elapsed_s": 1.209926293,
+      "task_clock_s": 3.832117623,
+      "cycles": 7513943097,
+      "instructions": 4539217514,
+      "ipc": 0.60,
+      "branch_misses_pct": 12.61
+    }
+  }
+}

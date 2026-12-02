@@ -1,0 +1,27 @@
+{
+  "implementation": "portable-kdtree",
+  "input": "mid360_live_cloud_10s.pcd",
+  "source_points": 2000352,
+  "filtered_points": 19330,
+  "map_points": 16701,
+  "frames": 1,
+  "frame_ms": {
+    "mean": 943.515,
+    "p50": 943.515,
+    "p95": 943.515,
+    "max": 943.515
+  },
+  "filter_ms": {
+    "mean": 601.619,
+    "p95": 601.619
+  },
+  "knn_ms": {
+    "mean": 34.844,
+    "p95": 34.844
+  },
+  "normals_ms": {
+    "mean": 259.382,
+    "p95": 259.382
+  },
+  "resident_memory_mib": 35.738
+}

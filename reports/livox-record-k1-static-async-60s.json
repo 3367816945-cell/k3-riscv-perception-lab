@@ -1,0 +1,68 @@
+{
+  "schema": "livox-record-validation-report-v1",
+  "dataset": "static_room_async_20261117",
+  "captured_on": "K1 MUSE Pi Pro",
+  "lidar": {
+    "model": "Livox Mid-360",
+    "serial_number": "<redacted>",
+    "ip": "192.168.1.102"
+  },
+  "recorder": {
+    "design": "bounded queue with asynchronous buffered writer",
+    "point_queue_capacity": 16384,
+    "imu_queue_capacity": 4096
+  },
+  "duration_s": {
+    "requested": 60,
+    "actual": 60.1114
+  },
+  "record_validation": {
+    "valid": true,
+    "record_status": 0,
+    "inspect_status": 0,
+    "malformed_records": 0,
+    "payload_mismatches": 0,
+    "timestamp_regressions": 0
+  },
+  "points": {
+    "packets": 125021,
+    "written_packets": 125021,
+    "dropped_packets": 0,
+    "samples": 12002016,
+    "payload_bytes": 168028224,
+    "average_samples_per_second": 199662.89,
+    "hardware_timestamps": 0,
+    "max_receive_gap_ns": 3179459,
+    "data_type": 1
+  },
+  "imu": {
+    "packets": 12002,
+    "written_packets": 12002,
+    "dropped_packets": 0,
+    "samples": 12002,
+    "payload_bytes": 288048,
+    "average_samples_per_second": 199.662,
+    "hardware_timestamps": 0,
+    "max_receive_gap_ns": 6726125,
+    "data_type": 0
+  },
+  "pcap": {
+    "packets": 148310
+  },
+  "thermal_c_c": {
+    "cluster0": 61,
+    "cluster1": 60
+  },
+  "sha256": {
+    "points.bin": "4e4801e0f036697f29461b66d329c37dc2c63cb354bbbf90ed962feb40e1fdda",
+    "imu.bin": "876e483edc05f3fbca4dd689f3ecd24f9e4f142e5564272573734c7947e38a17",
+    "raw.pcap": "c18b7f65d52fc69eeb65e4d064f04f061e735f01e884f41926e6d50a24df7b4b",
+    "summary.json": "dda80b225311ec65a7756f2be80ec2a416aac88e77602b600b7e70cc240d483a",
+    "inspect.json": "6ca8978b728e0ab2b3ed59c26432effe1e8910980a37c92942d0fe85fca6f644"
+  },
+  "notes": [
+    "The asynchronous writer removed the previously observed 448 ms and 267 ms callback stalls.",
+    "No recorder queue drops or file-write errors were reported.",
+    "Hardware timestamps remain unavailable because Mid-360 time_type is zero."
+  ]
+}

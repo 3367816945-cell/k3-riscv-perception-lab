@@ -1,0 +1,30 @@
+{
+  "project": "K3 quadruped perception preflight",
+  "sensor_streams": {
+    "lidar_hz": 10.0,
+    "lidar_hz_tolerance_percent": 5.0,
+    "imu_hz": 200.0,
+    "imu_hz_tolerance_percent": 2.0,
+    "camera_hz": 30.0,
+    "camera_hz_tolerance_percent": 5.0,
+    "max_dropped_percent": 1.0,
+    "max_lidar_imu_offset_ms": 5.0
+  },
+  "ros2_probe": {
+    "point_count": 64000,
+    "publish_hz": 10.0,
+    "expected_min_receive_ratio": 0.95
+  },
+  "k3_gate_0": {
+    "max_continuous_idle_hours": 8,
+    "max_continuous_load_hours": 2,
+    "required_ros_distro": "humble",
+    "required_arch": "riscv64"
+  },
+  "notes": [
+    "QEMU user mode validates execution semantics only, not K3 performance.",
+    "NPU, GPU, Bianbu OS, Livox and OAK-D require K3 hardware validation.",
+    "Thresholds are initial engineering gates and must be revised after the first measured K3 run."
+  ]
+}
+

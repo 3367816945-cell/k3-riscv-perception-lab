@@ -1,0 +1,14 @@
+{
+  "input": "/mnt/f/riscv_k3开发/artifacts/synthetic_capture/lidar/frame_000000.pcd",
+  "source_points": 20000,
+  "filtered_points": 5563,
+  "normal_points": 5563,
+  "map_points": 5131,
+  "frames": 30,
+  "voxel_leaf_m": 0.150,
+  "frame_ms": {"mean": 40.847, "p50": 37.617, "p95": 38.207, "max": 134.458},
+  "filter_ms": {"mean": 1.516, "p95": 0.793},
+  "knn_ms": {"mean": 6.090, "p95": 6.534},
+  "normals_ms": {"mean": 32.231, "p95": 30.859},
+  "resident_memory_mib": 29.754
+}

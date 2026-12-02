@@ -1,0 +1,82 @@
+{
+  "schema": "livox-record-validation-report-v1",
+  "dataset": "static_room_20261117",
+  "captured_on": "K1 MUSE Pi Pro",
+  "lidar": {
+    "model": "Livox Mid-360",
+    "serial_number": "<redacted>",
+    "ip": "192.168.1.102"
+  },
+  "duration_s": {
+    "requested": 60,
+    "actual": 60.018
+  },
+  "record_validation": {
+    "valid": true,
+    "record_status": 0,
+    "inspect_status": 0,
+    "malformed_records": 0,
+    "payload_mismatches": 0,
+    "timestamp_regressions": 0
+  },
+  "points": {
+    "packets": 123911,
+    "samples": 11895456,
+    "payload_bytes": 166536384,
+    "average_samples_per_second": 198198.14,
+    "hardware_timestamps": 0,
+    "max_receive_gap_ns": 448099750,
+    "max_receive_gap_window_s": {
+      "start": 10.177293181,
+      "end": 10.625390921
+    },
+    "second_large_gap_ns": 267190209,
+    "second_large_gap_window_s": {
+      "start": 8.320010379,
+      "end": 8.587200588
+    },
+    "data_type": 1
+  },
+  "imu": {
+    "packets": 12002,
+    "samples": 12002,
+    "payload_bytes": 288048,
+    "average_samples_per_second": 199.973,
+    "hardware_timestamps": 0,
+    "max_receive_gap_ns": 449223417,
+    "max_receive_gap_window_s": {
+      "start": 10.176192306,
+      "end": 10.625415723
+    },
+    "second_large_gap_ns": 270808792,
+    "second_large_gap_window_s": {
+      "start": 8.316421379,
+      "end": 8.587230171
+    },
+    "data_type": 0
+  },
+  "pcap": {
+    "packets": 148311,
+    "point_port_packets": 135194,
+    "imu_port_packets": 12979,
+    "point_max_gap_ms": 2.8579235076904297,
+    "imu_max_gap_ms": 6.170034408569336
+  },
+  "thermal_c_c": {
+    "cluster0": 62,
+    "cluster1": 62
+  },
+  "sha256": {
+    "points.bin": "88aa7be3698b3dfb37f16d6979fb43aa9f6e4d042dbefe3fec91c183996f0585",
+    "imu.bin": "c263ede874c32133395c24b0c471140ae90b31f98ea149525a1c56f1f0ddc488",
+    "raw.pcap": "c745596b792ed03b1a0c1635117a79134cd7e21fa10439e7abc423b6cd11d736",
+    "summary.json": "124c222bb0824474e7d3777dbe6c340122ea15384d4d6b607d3dc074b183d518",
+    "inspect.json": "79c255d3105a84d735814cfe265699de4486fd9f3eb279e3b0bd0988ab1daba4"
+  },
+  "notes": [
+    "No hardware timestamps were present because the Mid-360 time_type was zero; receive_steady_ns was used as packet time.",
+    "The 448 ms and 267 ms gaps appeared simultaneously in both recorded binary streams but not in the independently captured PCAP.",
+    "The PCAP shows raw network arrival remained continuous, proving the synchronous recorder writes to SD blocked the SDK data callback.",
+    "An asynchronous-buffered recorder has been implemented and compiled on K1; a new live capture is required to verify that the stall is removed."
+  ]
+}
