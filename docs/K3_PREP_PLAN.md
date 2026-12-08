@@ -142,7 +142,7 @@ OAK-D adapter ─┘
 
 直接复用本计划资产，而不是重新开始：
 
-1. 运行 `scripts/run-k3-preflight.sh`；
+1. 在主机运行 `scripts/k3-validate.ps1 -Mode quick`，完成推送、编译和硬件探针；
 2. 回放 `static_room`，核对包统计和结果校验和；
 3. 回放 `motion_hall`，比较 x86、K1、K3 的帧耗时；
 4. 接真实 Mid-360，重复 K1 的 20 秒实流探针；

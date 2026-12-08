@@ -105,10 +105,20 @@ K3 上默认按当前 CPU 亲和域启用至多 8 个 worker：
 
 单线程参考基线使用 `--threads 1`。
 
+K3 实板一键准入：
+
+```powershell
+.\scripts\k3-validate.ps1 -Mode quick
+```
+
+完整回归使用 `-Mode full`，30 分钟压力测试使用 `-Mode stress`。执行细节和
+验收门槛见 [docs/K3_REAL_BOARD_VALIDATION.md](docs/K3_REAL_BOARD_VALIDATION.md)。
+
 ## 重要文档
 
 - [代码架构](docs/CODE_ARCHITECTURE.md)
 - [K3 平台准入](docs/K3_BRINGUP_REPORT.md)
+- [K3 实板验证准备](docs/K3_REAL_BOARD_VALIDATION.md)
 - [K3 HMP 与 VGICP 优化](docs/K3_HMP_AND_VGICP_OPTIMIZATION.md)
 - [VGICP 算子预算](docs/VGICP_OPERATOR_BUDGET.md)
 - [Mid-360 接入边界](docs/K3_LIVOX.md)
