@@ -65,6 +65,7 @@ points.bin      点云包
 imu.bin         IMU 包
 raw.pcap        同时抓取的原始 UDP
 config.json     本次使用的 Livox 配置快照
+sensor_clock_contract.json  可选时钟域、同步源、时延和校准版本契约
 summary.json    设备、包数、样本数、首尾时间和最大接收间隔
 record.log      记录器控制台输出
 tcpdump.log     PCAP 抓包输出
@@ -90,6 +91,16 @@ SHA256SUMS      产物校验和
   /root/k3-datasets/static_room \
   60
 ```
+
+录制前可通过环境变量附带时钟契约：
+
+```bash
+export SENSOR_CLOCK_CONTRACT=/path/to/sensor_clock_contract.json
+/opt/livox-sdk2/bin/k1-record-dataset config.json /path/to/output 60 end0
+```
+
+契约文件会复制为输出目录中的 `sensor_clock_contract.json`，并在 `SHA256SUMS`
+中记录哈希。字段仍为 `UNSET` 时只表示链路已记录，不表示同步已通过。
 
 第三项是秒数，第四项可选网络接口，默认 `end0`。
 

@@ -1,0 +1,48 @@
+{
+  "schema": "sensor-clock-contract-v1",
+  "contract_id": "UNSET",
+  "created_utc": "UNSET",
+  "time_domain": "monotonic_ns",
+  "sync_source": "UNSET",
+  "sync_quality": {
+    "source": "UNSET",
+    "offset_ns": null,
+    "offset_uncertainty_ns": null,
+    "drift_ppb": null
+  },
+  "streams": {
+    "lidar": {
+      "source_timestamp": "UNSET",
+      "receive_timestamp": "monotonic_ns",
+      "hardware_timestamp": false,
+      "time_offset_ns": 0
+    },
+    "imu": {
+      "source_timestamp": "UNSET",
+      "receive_timestamp": "monotonic_ns",
+      "hardware_timestamp": false,
+      "time_offset_ns": 0
+    },
+    "camera": {
+      "source_timestamp": "exposure_midpoint",
+      "receive_timestamp": "monotonic_ns",
+      "hardware_timestamp": false,
+      "time_offset_ns": 0
+    }
+  },
+  "frames": {
+    "body": "body",
+    "lidar": "body_from_lidar",
+    "imu": "body_from_imu",
+    "camera": "body_from_camera"
+  },
+  "calibration": {
+    "version": "UNSET",
+    "files_sha256": {},
+    "source_session": "UNSET"
+  },
+  "degraded_policy": {
+    "maximum_sync_error_ns": 1000000,
+    "on_sync_loss": "reject_fusion_and_report_degraded"
+  }
+}

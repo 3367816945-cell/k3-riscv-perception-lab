@@ -7,6 +7,7 @@ DURATION="${3:-60}"
 INTERFACE="${4:-end0}"
 RECORDER="/opt/livox-sdk2/bin/livox_record"
 INSPECT="/opt/livox-sdk2/bin/livox_inspect"
+CONTRACT="${SENSOR_CLOCK_CONTRACT:-}"
 
 [[ -x "$RECORDER" ]] || {
   echo "ERROR: missing $RECORDER" >&2
@@ -16,6 +17,10 @@ INSPECT="/opt/livox-sdk2/bin/livox_inspect"
   echo "ERROR: missing $INSPECT" >&2
   exit 2
 }
+if [[ -n "$CONTRACT" && ! -f "$CONTRACT" ]]; then
+  echo "ERROR: SENSOR_CLOCK_CONTRACT is not a file: $CONTRACT" >&2
+  exit 2
+fi
 
 mkdir -p "$OUT"
 ip link set "$INTERFACE" up
@@ -60,6 +65,7 @@ fi
   echo "pcap_packets=$pcap_packets"
   echo "duration_s=$DURATION"
   echo "interface=$INTERFACE"
+  echo "sensor_clock_contract=${CONTRACT:-unset}"
   ip -br addr show "$INTERFACE"
   ip route
   ip neigh show dev "$INTERFACE"
@@ -75,6 +81,9 @@ fi
 (
   cd "$OUT"
   sha256sum points.bin imu.bin raw.pcap summary.json inspect.json
+  if [[ -f sensor_clock_contract.json ]]; then
+    sha256sum sensor_clock_contract.json
+  fi
 ) >"$OUT/SHA256SUMS"
 
 echo "DATASET_RECORD_END output=$OUT"

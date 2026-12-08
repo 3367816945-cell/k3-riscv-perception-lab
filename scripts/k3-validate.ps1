@@ -64,6 +64,7 @@ Push-File "F:\riscv_k3开发\tools\k3_vector_throughput.cpp" "$remoteTools/k3_ve
 Push-File "F:\riscv_k3开发\tools\rvv_intrinsic_probe.cpp" "$remoteTools/rvv_intrinsic_probe.cpp"
 Push-File "F:\riscv_k3开发\tools\opencl_probe.cpp" "$remoteTools/opencl_probe.cpp"
 Push-File "F:\riscv_k3开发\scripts\k3_validate.sh" "$remoteScripts/k3_validate.sh"
+Push-File "F:\riscv_k3开发\scripts\k3_time_sync_probe.sh" "$remoteScripts/k3_time_sync_probe.sh"
 
 if (-not $SkipDataset) {
     if (-not (Test-Path -LiteralPath $DatasetDir)) {

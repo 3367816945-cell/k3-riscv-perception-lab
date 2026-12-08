@@ -59,6 +59,11 @@ snapshot_hardware() {
 
 snapshot_hardware before
 
+if [[ -f "$ROOT/scripts/k3_time_sync_probe.sh" ]]; then
+  run_step time_sync_probe bash "$ROOT/scripts/k3_time_sync_probe.sh" \
+    "$OUT/time-sync" end0 enP2p1s0 || true
+fi
+
 {
   uname -a
   echo

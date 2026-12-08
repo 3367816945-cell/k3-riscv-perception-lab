@@ -260,9 +260,11 @@ class AsyncStreamWriter {
 
 class Recorder {
  public:
-  Recorder(std::filesystem::path output_dir, std::string config_path)
+  Recorder(std::filesystem::path output_dir, std::string config_path,
+           std::string clock_contract_path)
       : output_dir_(std::move(output_dir)),
-        config_path_(std::move(config_path)) {}
+        config_path_(std::move(config_path)),
+        clock_contract_path_(std::move(clock_contract_path)) {}
 
   bool Open() {
     std::error_code error;
@@ -287,6 +289,16 @@ class Recorder {
           std::filesystem::copy_options::overwrite_existing, error);
       if (error) {
         std::cerr << "copy config failed: " << error.message() << '\n';
+      }
+    }
+    if (!clock_contract_path_.empty()) {
+      std::filesystem::copy_file(
+          clock_contract_path_, output_dir_ / "sensor_clock_contract.json",
+          std::filesystem::copy_options::overwrite_existing, error);
+      if (error) {
+        std::cerr << "copy sensor clock contract failed: "
+                  << error.message() << '\n';
+        return false;
       }
     }
     return true;
@@ -427,6 +439,8 @@ class Recorder {
             << "  \"end_steady_ns\": " << end_steady_ns << ",\n"
             << "  \"config_source\": \""
             << json_escape(config_path_) << "\",\n"
+            << "  \"clock_contract_source\": \""
+            << json_escape(clock_contract_path_) << "\",\n"
             << "  \"points\": ";
     WriteCounters(summary, point_counters_, *points_);
     summary << ",\n  \"imu\": ";
@@ -511,6 +525,7 @@ class Recorder {
 
   std::filesystem::path output_dir_;
   std::string config_path_;
+  std::string clock_contract_path_;
   std::uint64_t start_unix_ns_{0};
   std::uint64_t start_steady_ns_{0};
   std::unique_ptr<AsyncStreamWriter> points_;
@@ -556,7 +571,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
                  "usage: %s CONFIG OUTPUT_DIR SECONDS\n"
                  "example: %s /opt/livox-sdk2/config/k1_mid360_config.json "
-                 "/root/datasets/static_room 60\n",
+                 "/root/datasets/static_room 60\n"
+                 "optional: SENSOR_CLOCK_CONTRACT=/path/to/contract.json\n",
                  argv[0], argv[0]);
     return 2;
   }
@@ -568,7 +584,17 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  Recorder recorder(output_dir, argv[1]);
+  const char* contract_environment = std::getenv("SENSOR_CLOCK_CONTRACT");
+  const std::string contract_path =
+      contract_environment == nullptr ? "" : contract_environment;
+  if (!contract_path.empty() &&
+      !std::filesystem::is_regular_file(contract_path)) {
+    std::fprintf(stderr, "SENSOR_CLOCK_CONTRACT is not a regular file: %s\n",
+                 contract_path.c_str());
+    return 2;
+  }
+
+  Recorder recorder(output_dir, argv[1], contract_path);
   if (!recorder.Open()) return 3;
   DisableLivoxSdkConsoleLogger();
   if (!LivoxLidarSdkInit(argv[1])) {

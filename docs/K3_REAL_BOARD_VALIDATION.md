@@ -61,6 +61,9 @@ Windows 主机连接 K3 的 OTG ADB 后：
 - `/proc/set_ai_thread` 可用；
 - 根分区可用空间足够；
 - RTC/NTP 状态已记录，时间错误不能被忽略；
+- 网卡硬件时间戳能力、PTP 设备、PPS 设备、`ptp4l`/`phc2sys`/`chronyc`
+  状态已采集；
+- `sensor-clock-contract-v1` 中的同步源、时钟域和校准版本不是 `UNSET`；
 - 温度、风扇、cpufreq 快照保存在结果目录。
 
 失败条件：CPU 缺失、AI 注册失败、温度持续异常、内核日志出现 MMC/NVMe/网络
@@ -164,6 +167,20 @@ Livox Mid-360：
 当前 `-Mode stress` 负责板端基础 CPU 负载和温度/频率采样；相机/LAS2 属于硬件
 相关负载，待相机型号和 Runtime 确认后作为独立并发进程加入，不能用单纯 CPU
 占满替代真实的 MPP、DMA-BUF 和加速器争用测试。
+
+## Gate G：传感时间链冻结
+
+在采集运动数据前必须冻结一个 `sensor-clock-contract-v1`：
+
+- 明确 LiDAR、IMU 和相机各自的源时间字段；
+- 明确 `body_from_sensor` 而不是混用正反变换；
+- 记录时延符号和单位；
+- 记录同步源、最大允许误差和失效策略；
+- 保存所有标定文件的 SHA-256；
+- 将契约文件与原始数据一起归档。
+
+模板位于 `config/sensor_clock_contract.example.json`。任何字段仍为 `UNSET` 时，
+只能做链路检查，不能把运动数据标记为“已同步”或用于精度结论。
 
 ## 结果归档
 
