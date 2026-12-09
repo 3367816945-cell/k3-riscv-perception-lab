@@ -1,0 +1,53 @@
+{
+  "schema": "k3-ptp-opencl-provisioning-v1",
+  "date": "2026-12-09",
+  "distribution": "Bianbu 4.0.8 resolute",
+  "installed_packages": {
+    "linuxptp": "4.4-0ubuntu1",
+    "pps-tools": "1.0.2-2build1",
+    "opencl-c-headers": "3.0~2025.07.22-2build1",
+    "opencl-clhpp-headers": "3.0~2025.07.22-1ubuntu2",
+    "opencl-headers": "3.0~2025.07.22-2build1",
+    "ocl-icd-opencl-dev": "2.3.4-1",
+    "clinfo": "3.0.25.02.14-1build1"
+  },
+  "ptp": {
+    "interface": "end1",
+    "clock": "/dev/ptp0",
+    "clock_name": "stmmac ptp",
+    "hardware_timestamp_source": "MAC",
+    "quality": "IEEE 1588 Precise",
+    "ptp4l_smoke": "selected /dev/ptp0 and entered LISTENING",
+    "master_present": false
+  },
+  "pps": {
+    "ppstest_present": true,
+    "pps_device_present": false,
+    "phc_pps_available": false,
+    "n_external_timestamps": 0,
+    "n_programmable_pins": 0,
+    "kernel_pps_client_gpio": false,
+    "kernel_pps_generator": false
+  },
+  "opencl": {
+    "platform": "PowerVR",
+    "device": "PowerVR B-Series BXM-4-64",
+    "version": "OpenCL 3.0",
+    "compute_units": 1,
+    "global_memory_mib": 15969.6,
+    "max_workgroup": 512,
+    "local_memory_kib": 4.0,
+    "vector_add_status": "PASS",
+    "vector_add_elements": 1048576,
+    "vector_add_elapsed_ms": 15.898
+  },
+  "validation": {
+    "quick_result": "22 passed, 0 failed, 0 skipped",
+    "result_dir": "F:/codex-tmp/k3-real-validation/20261209T225642"
+  },
+  "limitations": [
+    "no PTP master is present on the current network",
+    "no PPS source is exposed by the current kernel/device tree",
+    "system RTC and wall clock are still incorrect"
+  ]
+}

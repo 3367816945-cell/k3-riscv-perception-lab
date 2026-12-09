@@ -22,9 +22,12 @@
     "ptp_device": "/dev/ptp0",
     "hardware_timestamp": "MAC IEEE 1588 Precise",
     "pps_device": null,
-    "ptp4l": false,
-    "phc2sys": false,
+    "ptp4l": true,
+    "phc2sys": true,
+    "pmc": true,
+    "pps_tools": true,
     "chronyc": false,
+    "phc_pps_available": false,
     "system_clock_synchronized": false
   },
   "execution_domains": {
@@ -102,9 +105,9 @@
   "known_observations": [
     "system RTC reads year 2000 and system clock is not synchronized",
     "end1 has IEEE 1588 hardware timestamp capability but no PPS device",
-    "ptp4l, phc2sys, chronyc and pmc are not installed",
     "boot log reports fusb301 Error_Recovery before ADB becomes available",
-    "OpenCL compute probe skipped because CL headers are not installed"
+    "PHC reports pps_available=0 and there is no /dev/pps device",
+    "linuxptp, pps-tools and OpenCL development packages are installed"
   ],
   "result_locations": {
     "quick": "F:/codex-tmp/k3-real-validation/20261209T224427",

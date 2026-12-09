@@ -63,6 +63,8 @@ Windows 主机连接 K3 的 OTG ADB 后：
 - RTC/NTP 状态已记录，时间错误不能被忽略；
 - 网卡硬件时间戳能力、PTP 设备、PPS 设备、`ptp4l`/`phc2sys`/`chronyc`
   状态已采集；
+- 当前 CoM260 的 `end1` 已有 `ptp4l`/`phc2sys`/`pmc`，但 PHC
+  `pps_available=0`，没有 `/dev/pps*`；
 - `sensor-clock-contract-v1` 中的同步源、时钟域和校准版本不是 `UNSET`；
 - 温度、风扇、cpufreq 快照保存在结果目录。
 

@@ -75,7 +75,8 @@ ssh.socket: enabled / active
 ```
 
 当前通过 OTG ADB 运维。`end1` 已建立以太网链路，并检测到 `/dev/ptp0`；
-当前没有 PPS 设备，且系统未安装 `ptp4l`、`phc2sys` 或 `chronyc`。
+`ptp4l`、`phc2sys`、`pmc` 和 `pps-tools` 已安装。当前没有 PPS 设备，
+`chrony` 因与 `systemd-timesyncd` 冲突未安装。
 
 ## GPU / NPU
 
@@ -170,7 +171,7 @@ IRQ: pMSI-soc:aidma-dev@0
 
 ## 下一阶段
 
-1. 将 K3 的 `end0` 或 `enP2p1s0` 接电脑，配置固定 IP 并验证 SSH。
+1. 将 K3 的 `end1` 接电脑，配置固定 IP 并验证 SSH。
 2. 修正系统时间并记录 RTC/NTP 状态。
 3. 安装 CMake、Ninja 和基础开发依赖。
 4. 在断开 OTG 后验证能否通过 Ethernet 独立运维。

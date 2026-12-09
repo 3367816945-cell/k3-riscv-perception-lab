@@ -120,6 +120,7 @@ K3 实板一键准入：
 - [K3 平台准入](docs/K3_BRINGUP_REPORT.md)
 - [K3 实板验证准备](docs/K3_REAL_BOARD_VALIDATION.md)
 - [K3 HMP 与 VGICP 优化](docs/K3_HMP_AND_VGICP_OPTIMIZATION.md)
+- [K3 PTP、PPS 与 OpenCL](docs/K3_PTP_PPS_OPENCL.md)
 - [VGICP 算子预算](docs/VGICP_OPERATOR_BUDGET.md)
 - [Mid-360 接入边界](docs/K3_LIVOX.md)
 - [GLIM 校准与替代方案](docs/GLIM_CALIBRATION_AND_ALTERNATIVES.md)

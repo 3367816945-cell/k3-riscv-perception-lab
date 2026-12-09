@@ -1,0 +1,43 @@
+{
+  "schema": "k3-tools-packages-v1",
+  "distribution": "Bianbu 4.0.8 resolute",
+  "architecture": "riscv64",
+  "base_url": "https://archive.spacemit.com/bianbu4/",
+  "packages": [
+    {
+      "name": "linuxptp",
+      "path": "pool/universe/l/linuxptp/linuxptp_4.4-0ubuntu1_riscv64.deb",
+      "sha256": "8a02f4281d26dbfded749f0b1f34d8bf29eb61bf290e36f47f027609f5219637"
+    },
+    {
+      "name": "pps-tools",
+      "path": "pool/universe/p/pps-tools/pps-tools_1.0.2-2build1_riscv64.deb",
+      "sha256": "c1980df01583019814f3cd8686a98b4c4ef61cf343b50f92592fe25858607ec7"
+    },
+    {
+      "name": "opencl-c-headers",
+      "path": "pool/main/k/khronos-opencl-headers/opencl-c-headers_3.0~2025.07.22-2build1_all.deb",
+      "sha256": "82d0947da094a2fb8b961caccaab18c9ca203eb8916efbeb09ced6367ab70e85"
+    },
+    {
+      "name": "opencl-clhpp-headers",
+      "path": "pool/main/k/khronos-opencl-clhpp/opencl-clhpp-headers_3.0~2025.07.22-1ubuntu2_all.deb",
+      "sha256": "8cee41130fc5a5a6923a89ed8402163230855be3d8d3a63729b2364f2fc723bd"
+    },
+    {
+      "name": "opencl-headers",
+      "path": "pool/universe/k/khronos-opencl-headers/opencl-headers_3.0~2025.07.22-2build1_all.deb",
+      "sha256": "50a2f62c8ac9d1a9e7a7911770459ec92dedf7745539b627725d169469e13a6b"
+    },
+    {
+      "name": "ocl-icd-opencl-dev",
+      "path": "pool/main/o/ocl-icd/ocl-icd-opencl-dev_2.3.4-1_riscv64.deb",
+      "sha256": "3dd98e2a50960dd4ab092e6f9cce4f6e4f82aa0a49a1c23c0e92b658fd5a1b2a"
+    },
+    {
+      "name": "clinfo",
+      "path": "pool/universe/c/clinfo/clinfo_3.0.25.02.14-1build1_riscv64.deb",
+      "sha256": "e65360941483e961324a1ff82edf1c1f247ecb65bd69e225cd08df8a6b67c542"
+    }
+  ]
+}
