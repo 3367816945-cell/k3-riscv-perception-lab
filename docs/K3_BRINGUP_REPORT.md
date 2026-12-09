@@ -1,6 +1,6 @@
-# SpacemiT K3 Pico-ITX 开箱与平台准入报告
+# SpacemiT K3 CoM260 IFX 开箱与平台准入报告
 
-检测日期：2026-12-02
+检测日期：2026-12-02，实板复测：2026-12-09
 
 ## 连接方式
 
@@ -17,16 +17,17 @@ ADB shell 权限为 `uid=0(root)`。`adb shell` 进入的是 Linux shell，不�
 
 | 项目 | 实测 |
 | --- | --- |
-| 板卡 | SpacemiT K3 Pico-ITX |
+| 板卡 | SpacemiT K3 CoM260 IFX |
 | 系统 | Bianbu 4.0.8 `resolute` |
 | 内核 | Linux 6.18.3-generic |
 | 架构 | riscv64 |
 | CPU 枚举 | 16 CPUs；系统报告 A100 和 X100 两类核心 |
 | 内存 | 15.6 GiB |
-| 系统盘 | 119.2 GiB 非旋转存储 |
+| 系统盘 | `/dev/sda3`，117 GiB |
 | 根分区 | 117 GiB，约 105 GiB 可用 |
-| 当前温度 | 35–39°C |
-| 风扇 | 约 2,429 RPM |
+| 当前温度 | 37–41°C |
+| 风扇 | 82 RPM 起步，约 2,290 RPM 工作 |
+| 电源输入 | 板端标注 9–19V，最大 5A |
 
 内核 ISA 包含：
 
@@ -64,8 +65,7 @@ RVV execution: PASS
 
 | 接口 | 硬件 | 状态 |
 | --- | --- | --- |
-| `end0` | 板载千兆以太网 | DOWN |
-| `enP2p1s0` | Realtek RTL8127 10GbE | DOWN |
+| `end1` | CoM260 板载以太网 | UP，MAC IEEE 1588 硬件时间戳可用 |
 | `wlP4p1s0` | Realtek RTL8852BE Wi-Fi 6 | DOWN |
 
 SSH socket 已启用并监听 `22`：
@@ -74,7 +74,8 @@ SSH socket 已启用并监听 `22`：
 ssh.socket: enabled / active
 ```
 
-但两个以太网口当前都没有载波，因此尚无 IP 和 SSH 网络入口。
+当前通过 OTG ADB 运维。`end1` 已建立以太网链路，并检测到 `/dev/ptp0`；
+当前没有 PPS 设备，且系统未安装 `ptp4l`、`phc2sys` 或 `chronyc`。
 
 ## GPU / NPU
 

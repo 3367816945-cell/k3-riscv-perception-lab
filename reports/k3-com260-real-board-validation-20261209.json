@@ -1,0 +1,113 @@
+{
+  "schema": "k3-com260-real-board-validation-v1",
+  "date": "2026-12-09",
+  "device": {
+    "model": "SpacemiT K3 CoM260 IFX",
+    "compatible": [
+      "spacemit,k3-com260-ifx",
+      "spacemit,k3-com260",
+      "spacemit,k3"
+    ],
+    "os": "Bianbu 4.0.8",
+    "kernel": "6.18.3-generic",
+    "architecture": "riscv64",
+    "memory_gib": 15.595,
+    "system_disk": "/dev/sda3",
+    "root_available_gib": 104.951
+  },
+  "access": {
+    "transport": "USB OTG ADB",
+    "ethernet_interface": "end1",
+    "ethernet_link": "UP",
+    "ptp_device": "/dev/ptp0",
+    "hardware_timestamp": "MAC IEEE 1588 Precise",
+    "pps_device": null,
+    "ptp4l": false,
+    "phc2sys": false,
+    "chronyc": false,
+    "system_clock_synchronized": false
+  },
+  "execution_domains": {
+    "x100": {
+      "cpus": "0-7",
+      "vlenb": 32
+    },
+    "a100": {
+      "cpus": "8-15",
+      "vlenb": 128
+    },
+    "mixed_x100_control_a100_workers": true,
+    "a100_inheritance": true
+  },
+  "vector_throughput": {
+    "x100": {
+      "fp64_gflops": 15.900,
+      "fp32_gflops": 31.857,
+      "memcpy_gib_s": 5.425
+    },
+    "a100": {
+      "fp64_gflops": 14.314,
+      "fp32_gflops": 57.373,
+      "memcpy_gib_s": 3.499
+    }
+  },
+  "quick_vgicp_60_frames": {
+    "t1": {
+      "wall_ns": 2848698918,
+      "frame_p50_ms": 42.90,
+      "frame_p95_ms": 65.84,
+      "frame_p99_ms": 69.06
+    },
+    "t4": {
+      "wall_ns": 1507674251,
+      "frame_p50_ms": 22.52,
+      "frame_p95_ms": 31.97,
+      "frame_p99_ms": 33.90
+    },
+    "t8": {
+      "wall_ns": 1192529625,
+      "frame_p50_ms": 17.69,
+      "frame_p95_ms": 23.74,
+      "frame_p99_ms": 25.04
+    },
+    "output_hashes_equal": true
+  },
+  "full_vgicp_600_frames": {
+    "t4": {
+      "wall_ns": 14222436674,
+      "frame_p50_ms": 22.70,
+      "frame_p95_ms": 27.16,
+      "frame_p99_ms": 31.64,
+      "frame_max_ms": 34.00
+    },
+    "t8": {
+      "wall_ns": 11095760922,
+      "frame_p50_ms": 17.58,
+      "frame_p95_ms": 20.30,
+      "frame_p99_ms": 23.30,
+      "frame_max_ms": 26.71
+    },
+    "output_hashes": {
+      "trajectory.csv": "8C95B02EB50FC52EFF81C95BD5CB6961CF286D4F86C6E4B9D77CBD3E84F6A9E2",
+      "iterations.csv": "95A1ADB00288539C31C390AA50C19EBC8F5BDA1FE0428034B9F80AA27398A0B1",
+      "map.pcd": "738D28B6E66FCE8704978D802526B9A923E265967C6060CAFD4A77B9B6FF8402"
+    }
+  },
+  "thermal": {
+    "maximum_c": 41,
+    "x100_mhz_after_test": 2000,
+    "a100_mhz_after_test": 1800,
+    "thermal_throttle_observed": false
+  },
+  "known_observations": [
+    "system RTC reads year 2000 and system clock is not synchronized",
+    "end1 has IEEE 1588 hardware timestamp capability but no PPS device",
+    "ptp4l, phc2sys, chronyc and pmc are not installed",
+    "boot log reports fusb301 Error_Recovery before ADB becomes available",
+    "OpenCL compute probe skipped because CL headers are not installed"
+  ],
+  "result_locations": {
+    "quick": "F:/codex-tmp/k3-real-validation/20261209T224427",
+    "full": "F:/codex-tmp/k3-real-validation/20261209T224607"
+  }
+}

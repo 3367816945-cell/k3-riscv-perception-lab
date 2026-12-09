@@ -5,7 +5,17 @@ OUT="${1:?usage: k3_time_sync_probe.sh OUTPUT_DIR [INTERFACE ...]}"
 shift
 OUT_INTERFACES=("$@")
 if [[ ${#OUT_INTERFACES[@]} -eq 0 ]]; then
-  OUT_INTERFACES=(end0 enP2p1s0)
+  while IFS= read -r interface; do
+    [[ -n "$interface" ]] && OUT_INTERFACES+=("$interface")
+  done < <(
+    ip -o link show up 2>/dev/null |
+      awk -F': ' '{print $2}' |
+      sed 's/@.*//' |
+      grep -vx 'lo'
+  )
+fi
+if [[ ${#OUT_INTERFACES[@]} -eq 0 ]]; then
+  OUT_INTERFACES=(end0)
 fi
 
 mkdir -p "$OUT"
