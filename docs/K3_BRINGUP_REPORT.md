@@ -66,7 +66,7 @@ RVV execution: PASS
 | 接口 | 硬件 | 状态 |
 | --- | --- | --- |
 | `end1` | CoM260 板载以太网 | UP，MAC IEEE 1588 硬件时间戳可用 |
-| `wlP4p1s0` | Realtek RTL8852BE Wi-Fi 6 | DOWN |
+| `wlP4p1s0` | Realtek RTL8852BE Wi-Fi 6 | UP，DHCP 已连接 |
 
 SSH socket 已启用并监听 `22`：
 
@@ -77,6 +77,9 @@ ssh.socket: enabled / active
 当前通过 OTG ADB 运维。`end1` 已建立以太网链路，并检测到 `/dev/ptp0`；
 `ptp4l`、`phc2sys`、`pmc` 和 `pps-tools` 已安装。当前没有 PPS 设备，
 `chrony` 因与 `systemd-timesyncd` 冲突未安装。
+
+RTL8852BE 的 Wi-Fi 6 驱动、固件和天线链路已验证，设备已通过 DHCP 接入局域网，
+Windows 到 K3 的 TCP 22 端口可达。系统时间、RTC 和 NTP 也已同步到当前日期。
 
 ## GPU / NPU
 

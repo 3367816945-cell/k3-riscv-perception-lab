@@ -89,11 +89,11 @@ local memory: 4 KiB
 `tools/opencl_probe.cpp` 的 1 MiB float 向量加法通过，kernel + `clFinish`
 约 15.9 ms。
 
-## 当前时钟限制
+## 当前时钟状态
 
-- 系统 RTC 仍读作 2000 年；
-- 系统时间未同步；
-- 板上可访问外网当前受 Windows ICS NAT 限制；
+- 系统时间、RTC 和 NTP 已同步到当前日期；
+- RTL8852BE Wi-Fi 已连接并成为默认外网路由；
+- `end1` 保留内网静态地址，但不再抢占默认路由；
 - `end1` 已具备硬件 PTP 能力，但没有 master 和 PPS source。
 
 因此当前只能完成 PTP/OpenCL 工具链准入，不能完成 LiDAR-IMU-相机统一时基验收。

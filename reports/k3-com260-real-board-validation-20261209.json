@@ -19,6 +19,9 @@
     "transport": "USB OTG ADB",
     "ethernet_interface": "end1",
     "ethernet_link": "UP",
+    "wifi_interface": "wlP4p1s0",
+    "wifi_link": "UP",
+    "wifi_default_route": true,
     "ptp_device": "/dev/ptp0",
     "hardware_timestamp": "MAC IEEE 1588 Precise",
     "pps_device": null,
@@ -28,7 +31,8 @@
     "pps_tools": true,
     "chronyc": false,
     "phc_pps_available": false,
-    "system_clock_synchronized": false
+    "system_clock_synchronized": true,
+    "ntp_service": "active"
   },
   "execution_domains": {
     "x100": {
@@ -103,7 +107,6 @@
     "thermal_throttle_observed": false
   },
   "known_observations": [
-    "system RTC reads year 2000 and system clock is not synchronized",
     "end1 has IEEE 1588 hardware timestamp capability but no PPS device",
     "boot log reports fusb301 Error_Recovery before ADB becomes available",
     "PHC reports pps_available=0 and there is no /dev/pps device",
