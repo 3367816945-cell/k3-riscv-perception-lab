@@ -14,6 +14,9 @@ K3 只承担感知；步态、关节控制、急停和控制器级失效保护�
 - K3 上完成 X100 多线程、分块调度、开放寻址 active map 和 RVV O6 优化。
 - 同一 600 帧、8 线程 K3 回路达到 wall time **11.106 s**、帧 P95
   **20.41 ms**、P99 **22.98 ms**。
+- SkylandX C01 / RoboLidar V65 已在 K3 上完成 UDP 解码、21.6 万槽位/秒
+  原始接入和 10 秒静态 VGICP 回放，地图 7,403 个体素，帧阶段 P99 约
+  20 ms；这是新传感器的静态基线，不是动态定位精度结论。
 - 已确认 K3 的 CPU8–15 是受 HMP 围栏保护的 A100 执行域，必须通过
   `/proc/set_ai_thread` 注册；普通 `taskset` 不能跨域调度。
 
@@ -118,6 +121,7 @@ K3 实板一键准入：
 
 - [代码架构](docs/CODE_ARCHITECTURE.md)
 - [K3 平台准入](docs/K3_BRINGUP_REPORT.md)
+- [SkylandX C01 接入与首次建图](docs/SKYLANDX_C01.md)
 - [K3 实板验证准备](docs/K3_REAL_BOARD_VALIDATION.md)
 - [K3 HMP 与 VGICP 优化](docs/K3_HMP_AND_VGICP_OPTIMIZATION.md)
 - [K3 PTP、PPS 与 OpenCL](docs/K3_PTP_PPS_OPENCL.md)

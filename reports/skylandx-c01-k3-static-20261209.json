@@ -1,0 +1,77 @@
+{
+  "schema": "skylandx-c01-k3-static-v1",
+  "date": "2026-12-09",
+  "sensor": "SkylandX C01 / RoboLidar V65",
+  "platform": {
+    "board": "SpacemiT K3 CoM260 IFX",
+    "os": "Bianbu 4.0.8",
+    "execution_domain": "X100 CPU0-7",
+    "process_vlenb": 32,
+    "threads": 8
+  },
+  "network": {
+    "interface": "end1",
+    "link_mbps": 100,
+    "host_ip": "192.168.100.150",
+    "sensor_ip": "192.168.100.200",
+    "default_route_policy": "never-default"
+  },
+  "capture": {
+    "duration_s": 10.000969921,
+    "point_packets": 22575,
+    "point_slots": 2167200,
+    "valid_coordinate_points": 1496695,
+    "imu_packets": 1995,
+    "point_max_receive_gap_ms": 1.189875,
+    "imu_max_receive_gap_ms": 5.362,
+    "malformed_packets": 0,
+    "out_of_order_packets": 0
+  },
+  "recovered_wire_format": {
+    "point_packet_bytes": 1380,
+    "header_bytes": 36,
+    "point_record_bytes": 14,
+    "points_per_packet": 96,
+    "point_fields": ["int32 x_mm", "int32 y_mm", "int32 z_mm", "uint8 reflectivity_like", "uint8 tag_like"],
+    "imu_packet_bytes": 60,
+    "imu_payload": "6 x little-endian float32",
+    "timestamp_field": "uint32 at offset 28, shared wrapping counter; units inferred as nanoseconds",
+    "vendor_crc_verified": false
+  },
+  "static_replay": {
+    "frame_ms": 100,
+    "source_leaf_m": 0.15,
+    "map_leaf_m": 0.25,
+    "filter_zero_points": true,
+    "frames": 100,
+    "iterations": 318,
+    "map_voxels": 7403,
+    "frame_stage_ms": {
+      "p50": 14.324,
+      "p95": 17.7251,
+      "p99": 19.9552,
+      "max": 19.9552
+    },
+    "matching_o2_o9_ms": {
+      "p50": 8.20908,
+      "p95": 11.203,
+      "p99": 13.8177
+    },
+    "final_displacement_from_origin_m": 0.008789414805186576,
+    "max_displacement_from_origin_m": 0.02362356537942569
+  },
+  "compatibility": {
+    "flag": "--filter-zero-points",
+    "default_enabled": false,
+    "mid360_60_frame_trajectory_identical": true,
+    "mid360_60_frame_iterations_identical": true,
+    "mid360_60_frame_map_identical": true
+  },
+  "limitations": [
+    "Static scene only; no ATE or RPE truth.",
+    "IMU axes, units and biases are inferred from observed packet behavior.",
+    "No LiDAR-IMU extrinsic or time-offset calibration.",
+    "Sensor timestamp is not locked to K3 monotonic or UTC time.",
+    "The normalized record retains decoded fields, not a raw UDP capture."
+  ]
+}

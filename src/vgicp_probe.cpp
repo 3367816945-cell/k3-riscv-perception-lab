@@ -278,6 +278,7 @@ struct Arguments {
   double min_frame_fill{0.8};
   std::size_t print_every{10};
   bool deskew{true};
+  bool filter_zero_points{false};
   bool rvv_o1{false};
   bool rvv_o6{true};
 };
@@ -504,6 +505,8 @@ Arguments parse_arguments(int argc, char** argv) {
       args.print_every = static_cast<std::size_t>(std::stoull(value()));
     } else if (argument == "--no-deskew") {
       args.deskew = false;
+    } else if (argument == "--filter-zero-points") {
+      args.filter_zero_points = true;
     } else if (argument == "--no-rvv") {
       args.rvv_o1 = false;
       args.rvv_o6 = false;
@@ -1719,6 +1722,8 @@ void write_summary(const Arguments& args,
          << "  \"implementation\": \"" << implementation_name() << "\",\n"
          << "  \"deskew\": \"" << (args.deskew ? "gyro-only-rotation" : "off")
          << "\",\n"
+         << "  \"filter_zero_points\": "
+         << (args.filter_zero_points ? "true" : "false") << ",\n"
          << "  \"frame_ms\": " << args.frame_ms << ",\n"
          << "  \"source_leaf_m\": " << args.source_leaf << ",\n"
          << "  \"map_leaf_m\": " << args.map_leaf << ",\n"
@@ -1929,6 +1934,10 @@ int main(int argc, char** argv) {
       const auto* raw = reinterpret_cast<const LivoxLidarCartesianHighRawPoint*>(
           payload.data());
       for (std::uint32_t index = 0; index < record.dot_num; ++index) {
+        if (args.filter_zero_points &&
+            raw[index].x == 0 && raw[index].y == 0 && raw[index].z == 0) {
+          continue;
+        }
         const double fraction =
             record.dot_num > 1U
                 ? static_cast<double>(index) /
