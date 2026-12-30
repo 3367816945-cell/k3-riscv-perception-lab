@@ -1,0 +1,145 @@
+{
+  "schema": "skylandx-c01-k3-high-precision-v1",
+  "date": "2026-12-25",
+  "sensor": "SkylandX C01 / RoboLidar V65 (DevType:AIO-C06, FmVer:1A60B09)",
+  "platform": {
+    "board": "SpacemiT K3 CoM260 IFX",
+    "execution_domain": "X100 CPU0-7",
+    "threads": 8,
+    "isa": "RV64GCV"
+  },
+  "high_precision_preset": {
+    "flag": "--high-precision",
+    "filter_zero_points": true,
+    "min_range_m": 0.35,
+    "max_range_m": 30.0,
+    "estimate_gyro_bias_s": 0.5,
+    "frame_ms": 200.0,
+    "init_frames": 3,
+    "source_leaf_m": 0.04,
+    "map_leaf_m": 0.06,
+    "neighbors": 15,
+    "point_to_plane": true,
+    "plane_ratio": 0.04,
+    "plane_sigma_m": 0.006,
+    "imu_rot_prior_deg": 0.005,
+    "geman_mcclure": true,
+    "robust_threshold": 3.841,
+    "max_iterations": 10,
+    "trans_eps_m": 1e-05,
+    "rot_eps_deg": 0.0001
+  },
+  "live_10s_20261225": {
+    "capture": {
+      "duration_s": 10.000704879,
+      "point_packets": 22573,
+      "point_slots": 2167008,
+      "valid_points": 1494923,
+      "imu_packets": 1995,
+      "malformed_packets": 0,
+      "out_of_order_packets": 0
+    },
+    "baseline": {
+      "frames": 100,
+      "iterations": 317,
+      "map_voxels": 7458,
+      "frame_ms": 100,
+      "source_leaf_m": 0.15,
+      "map_leaf_m": 0.25,
+      "frame_stage_sum_ms": {
+        "p50": 13.5575,
+        "p95": 18.8593,
+        "p99": 21.7586,
+        "max": 21.7586
+      },
+      "final_displacement_mm": 9.3414,
+      "max_displacement_mm": 16.9007,
+      "rms_displacement_mm": 9.2151,
+      "max_step_mm": 13.2971,
+      "final_rotation_deg": 0.15747,
+      "max_rotation_deg": 0.2739
+    },
+    "high_precision": {
+      "frames": 50,
+      "iterations": 222,
+      "map_voxels": 81134,
+      "frame_ms": 200,
+      "source_leaf_m": 0.04,
+      "map_leaf_m": 0.06,
+      "frame_stage_sum_ms": {
+        "p50": 69.5086,
+        "p95": 99.3211,
+        "p99": 112.98,
+        "max": 112.98
+      },
+      "final_displacement_mm": 0.5479,
+      "max_displacement_mm": 1.224,
+      "rms_displacement_mm": 0.5876,
+      "max_step_mm": 1.6651,
+      "final_rotation_deg": 0.00751,
+      "max_rotation_deg": 0.01232
+    },
+    "improvement_factors": {
+      "final_displacement_x": 17.05,
+      "max_displacement_x": 13.81,
+      "rms_displacement_x": 15.68,
+      "max_rotation_x": 22.23,
+      "map_voxel_density_x": 10.88
+    }
+  },
+  "static_10s_20261209": {
+    "baseline": {
+      "frames": 100,
+      "iterations": 318,
+      "map_voxels": 7403,
+      "frame_ms": 100,
+      "source_leaf_m": 0.15,
+      "map_leaf_m": 0.25,
+      "frame_stage_sum_ms": {
+        "p50": 14.324,
+        "p95": 17.7251,
+        "p99": 19.9552,
+        "max": 19.9552
+      },
+      "final_displacement_mm": 8.7894,
+      "max_displacement_mm": 23.6236,
+      "rms_displacement_mm": 8.0062,
+      "max_step_mm": 23.6236,
+      "final_rotation_deg": 0.17213,
+      "max_rotation_deg": 0.49892
+    },
+    "high_precision": {
+      "frames": 50,
+      "iterations": 211,
+      "map_voxels": 80408,
+      "frame_ms": 200,
+      "source_leaf_m": 0.04,
+      "map_leaf_m": 0.06,
+      "frame_stage_sum_ms": {
+        "p50": 65.826,
+        "p95": 77.5234,
+        "p99": 97.4718,
+        "max": 97.4718
+      },
+      "final_displacement_mm": 0.7484,
+      "max_displacement_mm": 1.4382,
+      "rms_displacement_mm": 0.7056,
+      "max_step_mm": 1.6032,
+      "final_rotation_deg": 0.00888,
+      "max_rotation_deg": 0.01713
+    },
+    "improvement_factors": {
+      "final_displacement_x": 11.74,
+      "max_displacement_x": 16.43,
+      "rms_displacement_x": 11.35,
+      "max_step_x": 14.74,
+      "max_rotation_x": 29.13,
+      "map_voxel_density_x": 10.86
+    }
+  },
+  "compatibility": {
+    "mid360_60_frame_trajectory_identical": true,
+    "mid360_60_frame_iterations_identical": true,
+    "mid360_60_frame_map_identical": true
+  }
+}

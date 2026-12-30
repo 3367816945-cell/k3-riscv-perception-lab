@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RISC-V K3 · 实时 3D 数字孪生</title>
+<style>
+  :root {
+    --bg: #070a10;
+    --panel: rgba(12, 18, 28, 0.78);
+    --border: rgba(82, 196, 255, 0.22);
+    --cyan: #38bdf8;
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --coral: #fb7185;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+
+  .hud-top-left {
+    position: fixed; top: 18px; left: 20px; z-index: 10;
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(12px); border-radius: 12px; padding: 14px 18px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+  }
+  .badge-row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 10px var(--emerald); animation: pulse 1.4s infinite; }
+  .dot.done { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); animation: none; }
+  @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
+  .title { font-size: 16px; font-weight: 700; letter-spacing: 0.4px; }
+  .subtitle { font-size: 12px; color: var(--muted); }
+
+  .hud-top-right {
+    position: fixed; top: 18px; right: 20px; z-index: 10;
+    display: flex; flex-direction: column; gap: 10px; width: 290px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(12px); border-radius: 12px; padding: 12px 15px;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.4);
+  }
+  .card-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; }
+  .metric-big { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .metric-unit { font-size: 13px; color: var(--muted); font-weight: 500; margin-left: 4px; }
+  .metric-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .metric-kv span { color: var(--muted); display: block; font-size: 10px; }
+  .bar-bg { width: 100%; height: 6px; border-radius: 4px; background: rgba(255,255,255,0.08); margin-top: 8px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--emerald), var(--cyan)); transition: width 0.15s ease; }
+  .stage-bar { display: flex; height: 7px; border-radius: 4px; overflow: hidden; margin-top: 8px; background: rgba(255,255,255,0.06); }
+  .st-o0 { background: #60a5fa; } .st-o1 { background: #a78bfa; } .st-m { background: #34d399; } .st-o9 { background: #fbbf24; }
+  .legend { display: flex; gap: 10px; font-size: 10px; color: var(--muted); margin-top: 5px; }
+  .legend i { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 3px; }
+
+  .hud-bottom {
+    position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 10;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(12px); border-radius: 999px; padding: 8px 14px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+  }
+  button {
+    background: rgba(56, 189, 248, 0.12); color: var(--text);
+    border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 999px;
+    padding: 6px 13px; font-size: 12px; font-weight: 500; cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  button:hover { background: rgba(56, 189, 248, 0.28); border-color: var(--cyan); }
+  button.active { background: var(--cyan); color: #04101c; border-color: var(--cyan); font-weight: 700; }
+  .sep { width: 1px; height: 18px; background: rgba(255,255,255,0.14); margin: 0 2px; }
+  .slider-wrap { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); padding: 0 4px; }
+  input[type=range] { width: 68px; accent-color: var(--cyan); }
+  .hint { position: fixed; bottom: 18px; left: 20px; font-size: 11px; color: var(--muted); opacity: 0.75; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="hud-top-left">
+  <div class="badge-row">
+    <div id="liveDot" class="dot"></div>
+    <div class="title">RISC-V K3 · 实时 3D 数字孪生</div>
+  </div>
+  <div id="metaSub" class="subtitle">SpacemiT K3 (RV64GCV 8-Core) · SkylandX C01</div>
+</div>
+
+<div class="hud-top-right">
+  <div class="card">
+    <div class="card-label"><span>单帧计算延迟</span><span id="budgetLabel">100 ms 预算</span></div>
+    <div><span id="procMs" class="metric-big" style="color:var(--emerald)">0.0</span><span class="metric-unit">ms</span></div>
+    <div class="stage-bar">
+      <div id="barO0" class="st-o0" style="width:20%"></div>
+      <div id="barO1" class="st-o1" style="width:25%"></div>
+      <div id="barM"  class="st-m"  style="width:35%"></div>
+      <div id="barO9" class="st-o9" style="width:20%"></div>
+    </div>
+    <div class="legend">
+      <span><i style="background:#60a5fa"></i>O0</span>
+      <span><i style="background:#a78bfa"></i>O1</span>
+      <span><i style="background:#34d399"></i>点面配准</span>
+      <span><i style="background:#fbbf24"></i>O9建图</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-label"><span>3D 地图体素</span><span id="leafBadge">6 cm 精细网格</span></div>
+    <div><span id="voxelCount" class="metric-big" style="color:var(--cyan)">0</span><span class="metric-unit">voxels</span></div>
+    <div class="metric-row">
+      <div class="metric-kv"><span>扫描进度</span><strong id="scanTime">0.0 s</strong></div>
+      <div class="metric-kv"><span>行走距离</span><strong id="pathDist">0.00 m</strong></div>
+    </div>
+    <div class="bar-bg"><div id="scanBar" class="bar-fill" style="width:0%"></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-label"><span>实时 6-DoF 位姿</span><span id="cpuBadge">K3 8-Core</span></div>
+    <div class="metric-row">
+      <div class="metric-kv"><span>位置 X / Y / Z (m)</span><strong id="poseXYZ">0.00, 0.00, 0.00</strong></div>
+      <div class="metric-kv"><span>帧数 / 迭代</span><strong id="frameIter">0 / 0</strong></div>
+    </div>
+  </div>
+</div>
+
+<div class="hud-bottom">
+  <button id="btnOrbit" class="active">自由视角</button>
+  <button id="btnTop">上帝俯视</button>
+  <button id="btnFollow">跟随雷达</button>
+  <button id="btnSpin">360° 巡航</button>
+  <div class="sep"></div>
+  <button id="btnColor">配色: Turbo</button>
+  <div class="slider-wrap">点径 <input id="ptSize" type="range" min="1.5" max="6.0" step="0.5" value="2.8" /></div>
+  <div class="sep"></div>
+  <button id="btnRestart">重新扫描</button>
+</div>
+
+<div class="hint">左键旋转 · 右键/Shift拖动平移 · 滚轮缩放</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('gl');
+  const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
+  if (!gl) { alert('需要支持 WebGL2 的浏览器'); return; }
+
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  };
+  window.addEventListener('resize', resize);
+  resize();
+
+  const compile = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const link = (vs, fs) => {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  };
+
+  const ptProg = link(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aPos;
+    uniform mat4 uMVP;
+    uniform float uPointSize;
+    uniform float uZMin;
+    uniform float uZMax;
+    uniform int uPalette;
+    out vec3 vColor;
+
+    vec3 turbo(float x) {
+      x = clamp(x, 0.0, 1.0);
+      vec3 c0 = vec3(0.18995, 0.07176, 0.23217);
+      vec3 c1 = vec3(0.11409, 0.56695, 0.96078);
+      vec3 c2 = vec3(0.28235, 0.90196, 0.48627);
+      vec3 c3 = vec3(0.98039, 0.80392, 0.16078);
+      vec3 c4 = vec3(0.89412, 0.21176, 0.10980);
+      if (x < 0.25) return mix(c0, c1, x * 4.0);
+      if (x < 0.50) return mix(c1, c2, (x - 0.25) * 4.0);
+      if (x < 0.75) return mix(c2, c3, (x - 0.50) * 4.0);
+      return mix(c3, c4, (x - 0.75) * 4.0);
+    }
+    vec3 cyber(float x) {
+      x = clamp(x, 0.0, 1.0);
+      return mix(vec3(0.08, 0.16, 0.42), vec3(0.22, 0.92, 1.0), x);
+    }
+    void main() {
+      gl_Position = uMVP * vec4(aPos, 1.0);
+      float t = (aPos.z - uZMin) / max(uZMax - uZMin, 0.1);
+      vColor = (uPalette == 0) ? turbo(t) : cyber(t);
+      gl_PointSize = clamp(uPointSize * (10.0 / max(gl_Position.w, 1.0)), 1.4, 9.0);
+    }
+  `, `#version 300 es
+    precision highp float;
+    in vec3 vColor;
+    out vec4 fragColor;
+    void main() {
+      vec2 d = gl_PointCoord - vec2(0.5);
+      if (dot(d, d) > 0.25) discard;
+      fragColor = vec4(vColor, 0.92);
+    }
+  `);
+
+  const lineProg = link(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aPos;
+    uniform mat4 uMVP;
+    void main() { gl_Position = uMVP * vec4(aPos, 1.0); }
+  `, `#version 300 es
+    precision highp float;
+    uniform vec4 uColor;
+    out vec4 fragColor;
+    void main() { fragColor = uColor; }
+  `);
+
+  // Pre-allocate GPU point buffer (up to 400,000 voxels)
+  const MAX_POINTS = 400000;
+  let pointCount = 0;
+  const ptBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, ptBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, MAX_POINTS * 3 * 4, gl.DYNAMIC_DRAW);
+
+  // Trajectory buffer
+  const MAX_TRAJ = 10000;
+  let trajCount = 0;
+  const trajBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, trajBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, MAX_TRAJ * 3 * 4, gl.DYNAMIC_DRAW);
+
+  // Sensor frustum marker buffer
+  const sensorBuf = gl.createBuffer();
+  const sensorLines = new Float32Array(24);
+
+  // Floor grid (-15..15m, step 1m)
+  const gridVerts = [];
+  for (let i = -15; i <= 15; i++) {
+    gridVerts.push(i, -15, -0.8, i, 15, -0.8);
+    gridVerts.push(-15, i, -0.8, 15, i, -0.8);
+  }
+  const gridBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gridVerts), gl.STATIC_DRAW);
+
+  // Camera state
+  let camMode = 'orbit';
+  let yaw = -0.65, pitch = 0.58, dist = 12.5;
+  let target = [2.5, -2.0, 0.4];
+  let lastPose = [0, 0, 0, 0, 0, 0, 1];
+  let totalDist = 0;
+  let palette = 0;
+  let pointSize = 2.8;
+  let targetDuration = 30.0;
+
+  // Matrix helpers (column-major)
+  const perspective = (fov, aspect, near, far) => {
+    const f = 1.0 / Math.tan(fov / 2), nf = 1 / (near - far);
+    return new Float32Array([f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,2*far*near*nf,0]);
+  };
+  const lookAt = (eye, ctr, up) => {
+    let zx=eye[0]-ctr[0], zy=eye[1]-ctr[1], zz=eye[2]-ctr[2];
+    let zl=Math.hypot(zx,zy,zz)||1; zx/=zl; zy/=zl; zz/=zl;
+    let xx=up[1]*zz-up[2]*zy, xy=up[2]*zx-up[0]*zz, xz=up[0]*zy-up[1]*zx;
+    let xl=Math.hypot(xx,xy,xz)||1; xx/=xl; xy/=xl; xz/=xl;
+    let yx=zy*xz-zz*xy, yy=zz*xx-zx*xz, yz=zx*xy-zy*xx;
+    return new Float32Array([
+      xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0,
+      -(xx*eye[0]+xy*eye[1]+xz*eye[2]),
+      -(yx*eye[0]+yy*eye[1]+yz*eye[2]),
+      -(zx*eye[0]+zy*eye[1]+zz*eye[2]), 1
+    ]);
+  };
+  const mul4 = (a, b) => {
+    const out = new Float32Array(16);
+    for (let c = 0; c < 4; c++)
+      for (let r = 0; r < 4; r++)
+        out[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
+    return out;
+  };
+  const rotQ = (q, v) => {
+    const [qx, qy, qz, qw] = q;
+    const ix = qw*v[0] + qy*v[2] - qz*v[1];
+    const iy = qw*v[1] + qz*v[0] - qx*v[2];
+    const iz = qw*v[2] + qx*v[1] - qy*v[0];
+    const iw = -qx*v[0] - qy*v[1] - qz*v[2];
+    return [
+      ix*qw + iw*-qx + iy*-qz - iz*-qy,
+      iy*qw + iw*-qy + iz*-qx - ix*-qz,
+      iz*qw + iw*-qz + ix*-qy - iy*-qx
+    ];
+  };
+
+  // Mouse interaction
+  let dragging = false, panMode = false, lx = 0, ly = 0;
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('mousedown', e => {
+    dragging = true; panMode = (e.button === 2 || e.shiftKey); lx = e.clientX; ly = e.clientY;
+    if (camMode === 'spin') setCam('orbit');
+  });
+  window.addEventListener('mouseup', () => dragging = false);
+  window.addEventListener('mousemove', e => {
+    if (!dragging) return;
+    const dx = e.clientX - lx, dy = e.clientY - ly; lx = e.clientX; ly = e.clientY;
+    if (panMode) {
+      const s = dist * 0.0018;
+      target[0] -= (Math.sin(yaw)*dx + Math.cos(yaw)*dy) * s;
+      target[1] += (Math.cos(yaw)*dx - Math.sin(yaw)*dy) * s;
+    } else {
+      yaw -= dx * 0.006;
+      pitch = Math.max(-1.45, Math.min(1.48, pitch + dy * 0.006));
+    }
+  });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    dist = Math.max(1.5, Math.min(60.0, dist * (1 + e.deltaY * 0.001)));
+  }, { passive: false });
+
+  // UI Buttons
+  const setCam = (mode) => {
+    camMode = mode;
+    ['btnOrbit','btnTop','btnFollow','btnSpin'].forEach(id => document.getElementById(id).classList.remove('active'));
+    const map = { orbit:'btnOrbit', top:'btnTop', follow:'btnFollow', spin:'btnSpin' };
+    document.getElementById(map[mode]).classList.add('active');
+    if (mode === 'top') { pitch = 1.48; dist = Math.max(dist, 14.0); }
+  };
+  document.getElementById('btnOrbit').onclick = () => setCam('orbit');
+  document.getElementById('btnTop').onclick = () => setCam('top');
+  document.getElementById('btnFollow').onclick = () => setCam('follow');
+  document.getElementById('btnSpin').onclick = () => setCam('spin');
+  document.getElementById('btnColor').onclick = () => {
+    palette = (palette + 1) % 2;
+    document.getElementById('btnColor').textContent = palette === 0 ? '配色: Turbo' : '配色: Cyber';
+  };
+  document.getElementById('ptSize').oninput = e => { pointSize = parseFloat(e.target.value); };
+  document.getElementById('btnRestart').onclick = () => {
+    pointCount = 0; trajCount = 0; totalDist = 0; lastPose = [0,0,0,0,0,0,1];
+    document.getElementById('liveDot').classList.remove('done');
+    fetch('/api/restart');
+  };
+
+  // SSE stream
+  const es = new EventSource('/events');
+  es.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'meta') {
+      targetDuration = msg.duration_s || 30.0;
+      document.getElementById('metaSub').textContent = `${msg.platform} · ${msg.sensor} · [${msg.mode.toUpperCase()}]`;
+      document.getElementById('budgetLabel').textContent = `${msg.frame_ms || 100} ms 实时预算`;
+      return;
+    }
+    if (msg.type === 'done') {
+      document.getElementById('liveDot').classList.add('done');
+      document.getElementById('scanBar').style.width = '100%';
+      return;
+    }
+    if (msg.type !== 'frame') return;
+
+    // Append new 3D voxels to GPU buffer
+    const pts = msg.new_pts;
+    if (pts && pts.length >= 3 && pointCount < MAX_POINTS) {
+      const n = Math.min(Math.floor(pts.length / 3), MAX_POINTS - pointCount);
+      const arr = new Float32Array(n * 3);
+      for (let i = 0; i < n * 3; i++) arr[i] = pts[i] * 0.001;
+      gl.bindBuffer(gl.ARRAY_BUFFER, ptBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, pointCount * 3 * 4, arr);
+      pointCount += n;
+    }
+
+    // Update trajectory & pose
+    const p = msg.pose || [0,0,0,0,0,0,1];
+    if (trajCount > 0) {
+      totalDist += Math.hypot(p[0]-lastPose[0], p[1]-lastPose[1], p[2]-lastPose[2]);
+    }
+    lastPose = p;
+    if (trajCount < MAX_TRAJ) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, trajBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, trajCount * 3 * 4, new Float32Array([p[0], p[1], p[2]]));
+      trajCount++;
+    }
+
+    // Update HUD
+    const proc = msg.proc_ms || 0;
+    const procEl = document.getElementById('procMs');
+    procEl.textContent = proc.toFixed(1);
+    procEl.style.color = proc < 40 ? 'var(--emerald)' : (proc < 80 ? 'var(--amber)' : 'var(--coral)');
+    const tot = Math.max(proc, 0.1);
+    document.getElementById('barO0').style.width = `${(msg.o0_ms||0)/tot*100}%`;
+    document.getElementById('barO1').style.width = `${(msg.o1_ms||0)/tot*100}%`;
+    document.getElementById('barM').style.width  = `${(msg.match_ms||0)/tot*100}%`;
+    document.getElementById('barO9').style.width = `${(msg.o9_ms||0)/tot*100}%`;
+
+    document.getElementById('voxelCount').textContent = (msg.map_voxels || pointCount).toLocaleString();
+    if (msg.map_leaf_m) document.getElementById('leafBadge').textContent = `${Math.round(msg.map_leaf_m*100)} cm 精细网格`;
+    const elapsed = (msg.frame + 1) * 0.1;
+    document.getElementById('scanTime').textContent = `${elapsed.toFixed(1)} s`;
+    document.getElementById('scanBar').style.width = `${Math.min(100, elapsed / targetDuration * 100)}%`;
+    document.getElementById('pathDist').textContent = `${totalDist.toFixed(2)} m`;
+    document.getElementById('poseXYZ').textContent = `${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${p[2].toFixed(2)}`;
+    document.getElementById('frameIter').textContent = `${msg.frame} / ${msg.iters || 0}`;
+    if (msg.cpu_pct !== undefined) document.getElementById('cpuBadge').textContent = `K3 CPU ${msg.cpu_pct}%`;
+  };
+
+  // Render loop (60 FPS)
+  const render = () => {
+    if (camMode === 'spin') yaw += 0.0045;
+    if (camMode === 'follow') {
+      target[0] += (lastPose[0] - target[0]) * 0.12;
+      target[1] += (lastPose[1] - target[1]) * 0.12;
+      target[2] += (lastPose[2] - target[2]) * 0.12;
+    }
+    const eye = [
+      target[0] + dist * Math.cos(pitch) * Math.cos(yaw),
+      target[1] + dist * Math.cos(pitch) * Math.sin(yaw),
+      target[2] + dist * Math.sin(pitch)
+    ];
+    const proj = perspective(52 * Math.PI / 180, canvas.width / canvas.height, 0.1, 150.0);
+    const view = lookAt(eye, target, [0, 0, 1]);
+    const mvp = mul4(proj, view);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clearColor(0.027, 0.039, 0.063, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    // 1. Floor grid
+    gl.useProgram(lineProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'uMVP'), false, mvp);
+    gl.uniform4f(gl.getUniformLocation(lineProg, 'uColor'), 0.22, 0.45, 0.65, 0.16);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.LINES, 0, gridVerts.length / 3);
+
+    // 2. 3D Point Cloud Map
+    if (pointCount > 0) {
+      gl.useProgram(ptProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(ptProg, 'uMVP'), false, mvp);
+      gl.uniform1f(gl.getUniformLocation(ptProg, 'uPointSize'), pointSize * (window.devicePixelRatio || 1));
+      gl.uniform1f(gl.getUniformLocation(ptProg, 'uZMin'), -0.6);
+      gl.uniform1f(gl.getUniformLocation(ptProg, 'uZMax'), 2.1);
+      gl.uniform1i(gl.getUniformLocation(ptProg, 'uPalette'), palette);
+      gl.bindBuffer(gl.ARRAY_BUFFER, ptBuf);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.POINTS, 0, pointCount);
+    }
+
+    // 3. Trajectory ribbon
+    if (trajCount > 1) {
+      gl.useProgram(lineProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'uMVP'), false, mvp);
+      gl.uniform4f(gl.getUniformLocation(lineProg, 'uColor'), 1.0, 0.35, 0.48, 0.95);
+      gl.bindBuffer(gl.ARRAY_BUFFER, trajBuf);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.LINE_STRIP, 0, trajCount);
+    }
+
+    // 4. Live LiDAR sensor frustum
+    const q = [lastPose[3], lastPose[4], lastPose[5], lastPose[6]];
+    const o = [lastPose[0], lastPose[1], lastPose[2]];
+    const fwd = rotQ(q, [0.55, 0, 0]), lft = rotQ(q, [0.55, 0.32, 0]), rgt = rotQ(q, [0.55, -0.32, 0]), upv = rotQ(q, [0, 0, 0.35]);
+    const ptsS = [
+      o[0],o[1],o[2], o[0]+fwd[0],o[1]+fwd[1],o[2]+fwd[2],
+      o[0],o[1],o[2], o[0]+lft[0],o[1]+lft[1],o[2]+lft[2],
+      o[0],o[1],o[2], o[0]+rgt[0],o[1]+rgt[1],o[2]+rgt[2],
+      o[0],o[1],o[2], o[0]+upv[0],o[1]+upv[1],o[2]+upv[2],
+    ];
+    sensorLines.set(ptsS);
+    gl.useProgram(lineProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'uMVP'), false, mvp);
+    gl.uniform4f(gl.getUniformLocation(lineProg, 'uColor'), 0.22, 0.95, 0.72, 1.0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, sensorBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, sensorLines, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.LINES, 0, 8);
+
+    requestAnimationFrame(render);
+  };
+  requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>

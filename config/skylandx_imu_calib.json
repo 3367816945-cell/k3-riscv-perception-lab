@@ -1,0 +1,61 @@
+{
+  "schema": "skylandx-imu-calib-v1",
+  "sensor": "SkylandX C01 / RoboLidar V65",
+  "gyro_bias_rad_s": [
+    -0.0036415,
+    0.0079687,
+    0.0017542
+  ],
+  "gyro_noise_std_rad_s": [
+    0.004007,
+    0.0034037,
+    0.0015851
+  ],
+  "accel_scale_to_m_s2": 9.80665,
+  "accel_static_mean_raw": [
+    -0.00147,
+    -0.000488,
+    1.001205
+  ],
+  "gravity_lidar_m_s2": [
+    -0.04864,
+    0.060812,
+    9.818168
+  ],
+  "gravity_norm_m_s2": 9.81848,
+  "R_imu_to_lidar": [
+    [
+      0.9996809,
+      -0.0250159,
+      -0.0034986
+    ],
+    [
+      0.025039,
+      0.9996639,
+      0.0067179
+    ],
+    [
+      0.0033294,
+      -0.0068034,
+      0.9999713
+    ]
+  ],
+  "t_imu_in_lidar_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "time_offset_s": -0.004,
+  "diagnostics": {
+    "calibrated_rotation": true,
+    "excited_frames": 130,
+    "total_frames": 249,
+    "angular_vel_rms_rad_s": 0.2024,
+    "angular_vel_cosine_similarity": 0.9697,
+    "nearest_axis_mapping": [
+      "Lidar_X <- +IMU_X (+1.000)",
+      "Lidar_Y <- +IMU_Y (+1.000)",
+      "Lidar_Z <- +IMU_Z (+1.000)"
+    ]
+  }
+}

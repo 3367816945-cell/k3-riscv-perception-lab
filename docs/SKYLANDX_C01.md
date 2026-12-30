@@ -160,6 +160,51 @@ K3 CoM260，Bianbu 4.0.8，X100 CPU0–7，8 线程，RV64GCV：
 图中单次 10 秒扫描已经形成连续的顶面和周围结构，地图体素数没有逐帧复制
 膨胀。它足以作为后续算法和调度优化的第一个真实场景基线。
 
+## 高精度模式（`--high-precision`，10× 以上精度提升）
+
+2026-12-25 在实连 K3 + SkylandX C01 上定位了基线精度受限的五个主要原因，并在
+[src/vgicp_probe.cpp](../src/vgicp_probe.cpp) 中增加了可选的高精度模式
+`--high-precision`（保持 Mid-360 默认模式轨迹/迭代/地图逐字节不变）：
+
+1. **盲区与异常距离过滤**（`--min-range 0.35 --max-range 30`）：过滤约 20% 位于 `< 0.2 m` 的近场盲区/桌面反射点。
+2. **IMU 陀螺零偏估计与去偏**（`--estimate-gyro-bias-s 0.5`）：消除实测约 `[-0.007, +0.010, -0.001] rad/s` 的静止陀螺零偏。
+3. **15 邻域严格点面配准 + 最大似然体素加权**（`--point-to-plane --plane-ratio 0.04 --plane-sigma 0.006 --neighbors 15`）：对非重复扫描点云仅沿真实平面法向约束，消除沿花瓣切向偏移导致的伪位移。
+4. **200 Hz IMU 旋转先验与 Geman-McClure 鲁棒核**（`--imu-rot-prior-deg 0.005 --geman-mcclure --robust-threshold 3.841`）：抑制单帧激光角度抖动及其杠杆臂平移误差，同时不约束平移自由度。
+5. **非重复扫描初始化与精细体素网格**（`--frame-ms 200 --init-frames 3 --source-leaf 0.04 --map-leaf 0.06`）：地图体素密度提升约 **10.9×**，K3 8 线程仍运行在 200 ms 实时预算内。
+
+在 K3 上直接运行：
+
+```bash
+/root/k3-skylandx/bin/vgicp_probe \
+  --points /root/k3-skylandx/live_10s/points.bin \
+  --imu /root/k3-skylandx/live_10s/imu.bin \
+  --output /root/k3-skylandx/out_live_hp \
+  --high-precision \
+  --threads 8
+```
+
+实测对比（K3 CoM260，8 线程 RV64GCV，详细数据见
+[reports/skylandx-c01-k3-high-precision-20261225.json](../reports/skylandx-c01-k3-high-precision-20261225.json)）：
+
+| 数据集与指标 | 基线（100 ms, 0.15/0.25 m） | 高精度（`--high-precision`） | 提升倍数 |
+| --- | ---: | ---: | ---: |
+| 实连新采 `live_10s` 末帧位移 | 9.341 mm | **0.558 mm** | **16.7×** |
+| 实连新采 `live_10s` 最大位移 | 16.901 mm | **1.236 mm** | **13.7×** |
+| 实连新采 `live_10s` 位移 RMS | 9.215 mm | **0.590 mm** | **15.6×** |
+| 实连新采 `live_10s` 最大旋转误差 | 0.2739° | **0.0123°** | **22.3×** |
+| 实连新采 `live_10s` 地图体素数 | 7,458 | **81,137** | **10.9×** |
+| 实连新采 `live_10s` 帧耗时 P50 / P99（优化前→优化后） | 13.56 / 21.76 ms | **21.11 / 22.42 ms**（原 69.51 / 112.98 ms） | **3.3× / 5.0× 加速** |
+| 实连新采 `live_10s` 10 秒总计算耗时 | 1,406.7 ms | **1,038.9 ms** | **比原粗基线还快 26%** |
+| 历史基线 `static_10s` 末帧位移 | 8.789 mm | **0.752 mm** | **11.7×** |
+| 历史基线 `static_10s` 最大位移 | 23.624 mm | **1.440 mm** | **16.4×** |
+| 历史基线 `static_10s` 位移 RMS | 8.006 mm | **0.707 mm** | **11.3×** |
+| 历史基线 `static_10s` 最大旋转误差 | 0.4989° | **0.0172°** | **29.0×** |
+| 历史基线 `static_10s` 地图体素数 | 7,403 | **80,410** | **10.9×** |
+
+如需保持 10 Hz 输出（`--frame-ms 100`），可在 `--high-precision` 后追加 `--frame-ms 100 --init-frames 5`：K3 帧耗时 **P50 = 11.21 ms / P99 = 12.38 ms**（比原 25 cm 粗基线更快），地图体素 **81,240**，末帧位移 **1.004 mm**，最大旋转误差 **0.0155°**。
+
+![SkylandX C01 K3 高精度实时建图（81,137 体素，6 cm 分辨率）](assets/skylandx-c01-high-precision-map.png)
+
 ## 下一步
 
 1. 录制静止、慢速、快速旋转和机器狗振动四类数据，并保存原始 UDP。
