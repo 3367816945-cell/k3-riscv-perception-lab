@@ -236,6 +236,108 @@ class VoxelMap {
   std::vector<MapVoxel> values_;
 };
 
+// Compact 44-byte voxel storage (2.55x smaller than 112B MapVoxel):
+// stores symmetric 3x3 covariance upper triangle in float32 (3.5 um resolution
+// at 30 m vs ~10 mm LiDAR noise), while all aggregation/Jacobi/Gauss-Newton
+// math remains full float64.
+struct CompactMapVoxel {
+  float mx{0.0f};
+  float my{0.0f};
+  float mz{0.0f};
+  float c00{0.0f};
+  float c01{0.0f};
+  float c02{0.0f};
+  float c11{0.0f};
+  float c12{0.0f};
+  float c22{0.0f};
+  float weight{0.0f};
+  float intensity{0.0f};
+};
+
+class CompactVoxelMap {
+ public:
+  static constexpr std::uint32_t kNotFound =
+      std::numeric_limits<std::uint32_t>::max();
+
+  bool empty() const { return values_.empty(); }
+  std::size_t size() const { return values_.size(); }
+
+  void reserve(std::size_t expected) {
+    if (expected == 0U) return;
+    values_.reserve(expected);
+    std::size_t cap = 64U;
+    while (cap < expected * 2U) cap <<= 1U;
+    if (cap > slots_.size()) rehash(cap);
+  }
+
+  const CompactMapVoxel* find(const VoxelKey& key) const {
+    if (slots_.empty()) return nullptr;
+    const std::size_t mask = slots_.size() - 1U;
+    std::size_t index = VoxelHash{}(key) & mask;
+    while (slots_[index].value_index != kEmpty) {
+      if (slots_[index].key == key) return &values_[slots_[index].value_index];
+      index = (index + 1U) & mask;
+    }
+    return nullptr;
+  }
+
+  CompactMapVoxel* find(const VoxelKey& key) {
+    return const_cast<CompactMapVoxel*>(
+        static_cast<const CompactVoxelMap&>(*this).find(key));
+  }
+
+  void insert(const VoxelKey& key, const CompactMapVoxel& value) {
+    if (slots_.empty() || (values_.size() + 1U) * 2U > slots_.size()) {
+      rehash(slots_.empty() ? 64U : slots_.size() * 2U);
+    }
+    const std::uint32_t value_index = static_cast<std::uint32_t>(values_.size());
+    values_.push_back(value);
+    insert_slot(slots_, key, value_index);
+  }
+
+  template <typename Function>
+  void for_each(Function&& function) const {
+    for (const auto& slot : slots_) {
+      if (slot.value_index != kEmpty) {
+        function(slot.key, values_[slot.value_index]);
+      }
+    }
+  }
+
+ private:
+  static constexpr std::uint32_t kEmpty =
+      std::numeric_limits<std::uint32_t>::max();
+
+  struct Slot {
+    VoxelKey key{};
+    std::uint32_t value_index{kEmpty};
+  };
+
+  static void insert_slot(std::vector<Slot>& slots, const VoxelKey& key,
+                          std::uint32_t value_index) {
+    const std::size_t mask = slots.size() - 1U;
+    std::size_t index = VoxelHash{}(key) & mask;
+    while (slots[index].value_index != kEmpty) {
+      index = (index + 1U) & mask;
+    }
+    slots[index].key = key;
+    slots[index].value_index = value_index;
+  }
+
+  void rehash(std::size_t capacity) {
+    std::vector<Slot> replacement(capacity);
+    for (const auto& slot : slots_) {
+      if (slot.value_index != kEmpty) {
+        insert_slot(replacement, slot.key, slot.value_index);
+      }
+    }
+    slots_.swap(replacement);
+  }
+
+  std::vector<Slot> slots_;
+  std::vector<CompactMapVoxel> values_;
+};
+
 struct TargetAggregate {
   bool valid{false};
   Vec3 mean{};
@@ -1748,6 +1850,103 @@ inline VoxelKey voxel_key_inv(const Vec3& point, double inv_leaf) {
           static_cast<std::int32_t>(std::floor(point.z * inv_leaf))};
 }
 
+TargetAggregate query_and_aggregate_p2p(const CompactVoxelMap& map,
+                                        const Vec3& world_source,
+                                        double leaf, double inv_leaf,
+                                        int neighbors,
+                                        double cov_regularization = 1.0e-5) {
+  const VoxelKey base = voxel_key_inv(world_source, inv_leaf);
+  const CompactMapVoxel* ptrs[27];
+  VoxelKey keys[27];
+  std::size_t count = 0;
+  for (int dx = -1; dx <= 1; ++dx) {
+    const std::int32_t kx = base.x + dx;
+    for (int dy = -1; dy <= 1; ++dy) {
+      const std::int32_t ky = base.y + dy;
+      for (int dz = -1; dz <= 1; ++dz) {
+        const VoxelKey key{kx, ky, base.z + dz};
+        const CompactMapVoxel* found = map.find(key);
+        if (found != nullptr) {
+          ptrs[count] = found;
+          keys[count] = key;
+          ++count;
+        }
+      }
+    }
+  }
+  if (count < 3U) {
+    return {{false}, {}, {}, static_cast<std::uint32_t>(count), 0U};
+  }
+  const std::size_t selected =
+      std::min<std::size_t>(static_cast<std::size_t>(neighbors), count);
+  const CompactMapVoxel* chosen_buf[27];
+  const CompactMapVoxel* const* __restrict__ chosen = ptrs;
+  if (count > selected) {
+    struct DistIdx {
+      double dist_sq;
+      const CompactMapVoxel* voxel;
+    };
+    DistIdx items[27];
+    for (std::size_t i = 0; i < count; ++i) {
+      const double cx = (static_cast<double>(keys[i].x) + 0.5) * leaf - world_source.x;
+      const double cy = (static_cast<double>(keys[i].y) + 0.5) * leaf - world_source.y;
+      const double cz = (static_cast<double>(keys[i].z) + 0.5) * leaf - world_source.z;
+      items[i] = {cx * cx + cy * cy + cz * cz, ptrs[i]};
+    }
+    std::nth_element(items, items + selected, items + count,
+                     [](const DistIdx& a, const DistIdx& b) {
+                       return a.dist_sq < b.dist_sq;
+                     });
+    for (std::size_t i = 0; i < selected; ++i) {
+      chosen_buf[i] = items[i].voxel;
+    }
+    chosen = chosen_buf;
+  }
+
+  // Promote 44B float storage to full float64 for shifted one-pass aggregation
+  const double p0x = static_cast<double>(chosen[0]->mx);
+  const double p0y = static_cast<double>(chosen[0]->my);
+  const double p0z = static_cast<double>(chosen[0]->mz);
+  double total_weight = 0.0;
+  double sx = 0.0, sy = 0.0, sz = 0.0;
+  double m00 = 0.0, m01 = 0.0, m02 = 0.0, m11 = 0.0, m12 = 0.0, m22 = 0.0;
+  for (std::size_t i = 0; i < selected; ++i) {
+    const CompactMapVoxel* __restrict__ v = chosen[i];
+    const double w = static_cast<double>(v->weight);
+    const double dx = static_cast<double>(v->mx) - p0x;
+    const double dy = static_cast<double>(v->my) - p0y;
+    const double dz = static_cast<double>(v->mz) - p0z;
+    total_weight += w;
+    sx += w * dx;
+    sy += w * dy;
+    sz += w * dz;
+    m00 += w * (static_cast<double>(v->c00) + dx * dx);
+    m01 += w * (static_cast<double>(v->c01) + dx * dy);
+    m02 += w * (static_cast<double>(v->c02) + dx * dz);
+    m11 += w * (static_cast<double>(v->c11) + dy * dy);
+    m12 += w * (static_cast<double>(v->c12) + dy * dz);
+    m22 += w * (static_cast<double>(v->c22) + dz * dz);
+  }
+  if (total_weight <= 0.0) return {{false}, {}, {}, 0U, 0U};
+  const double inv_w = 1.0 / total_weight;
+  const double dmx = sx * inv_w;
+  const double dmy = sy * inv_w;
+  const double dmz = sz * inv_w;
+  Mat3 covariance{};
+  covariance.value[0][0] = m00 * inv_w - dmx * dmx + cov_regularization;
+  covariance.value[0][1] = m01 * inv_w - dmx * dmy;
+  covariance.value[0][2] = m02 * inv_w - dmx * dmz;
+  covariance.value[1][0] = covariance.value[0][1];
+  covariance.value[1][1] = m11 * inv_w - dmy * dmy + cov_regularization;
+  covariance.value[1][2] = m12 * inv_w - dmy * dmz;
+  covariance.value[2][0] = covariance.value[0][2];
+  covariance.value[2][1] = covariance.value[1][2];
+  covariance.value[2][2] = m22 * inv_w - dmz * dmz + cov_regularization;
+  return {true, {p0x + dmx, p0y + dmy, p0z + dmz}, covariance,
+          static_cast<std::uint32_t>(count),
+          static_cast<std::uint32_t>(selected)};
+}
+
 TargetAggregate query_and_aggregate_p2p(const VoxelMap& map,
                                         const Vec3& world_source,
                                         double leaf, double inv_leaf,
@@ -2493,12 +2692,127 @@ void integrate_map(
   }
 }
 
+void integrate_map_compact(
+    const std::vector<SourceVoxel>& voxels, const Pose& pose, double map_leaf,
+    CompactVoxelMap& map, std::vector<Vec3>* newly_added = nullptr) {
+  const Mat3 rot = rotation_matrix(pose.rotation);
+  const auto& R = rot.value;
+  const Vec3 trans = pose.translation;
+  const double inv_map_leaf = 1.0 / map_leaf;
+  for (const auto& source : voxels) {
+    const Vec3& sm = source.mean;
+    const Vec3 world_mean{
+        R[0][0] * sm.x + R[0][1] * sm.y + R[0][2] * sm.z + trans.x,
+        R[1][0] * sm.x + R[1][1] * sm.y + R[1][2] * sm.z + trans.y,
+        R[2][0] * sm.x + R[2][1] * sm.y + R[2][2] * sm.z + trans.z,
+    };
+    const auto& C = source.covariance.value;
+    const double t00 = R[0][0] * C[0][0] + R[0][1] * C[1][0] + R[0][2] * C[2][0];
+    const double t01 = R[0][0] * C[0][1] + R[0][1] * C[1][1] + R[0][2] * C[2][1];
+    const double t02 = R[0][0] * C[0][2] + R[0][1] * C[1][2] + R[0][2] * C[2][2];
+    const double t10 = R[1][0] * C[0][0] + R[1][1] * C[1][0] + R[1][2] * C[2][0];
+    const double t11 = R[1][0] * C[0][1] + R[1][1] * C[1][1] + R[1][2] * C[2][1];
+    const double t12 = R[1][0] * C[0][2] + R[1][1] * C[1][2] + R[1][2] * C[2][2];
+    const double t20 = R[2][0] * C[0][0] + R[2][1] * C[1][0] + R[2][2] * C[2][0];
+    const double t21 = R[2][0] * C[0][1] + R[2][1] * C[1][1] + R[2][2] * C[2][1];
+    const double t22 = R[2][0] * C[0][2] + R[2][1] * C[1][2] + R[2][2] * C[2][2];
+    const double wc00 = t00 * R[0][0] + t01 * R[0][1] + t02 * R[0][2];
+    const double wc01 = t00 * R[1][0] + t01 * R[1][1] + t02 * R[1][2];
+    const double wc02 = t00 * R[2][0] + t01 * R[2][1] + t02 * R[2][2];
+    const double wc11 = t10 * R[1][0] + t11 * R[1][1] + t12 * R[1][2];
+    const double wc12 = t10 * R[2][0] + t11 * R[2][1] + t12 * R[2][2];
+    const double wc22 = t20 * R[2][0] + t21 * R[2][1] + t22 * R[2][2];
+    const VoxelKey key = voxel_key_inv(world_mean, inv_map_leaf);
+    CompactMapVoxel* __restrict__ target = map.find(key);
+    if (target == nullptr) {
+      map.insert(key, CompactMapVoxel{
+                          static_cast<float>(world_mean.x),
+                          static_cast<float>(world_mean.y),
+                          static_cast<float>(world_mean.z),
+                          static_cast<float>(wc00), static_cast<float>(wc01),
+                          static_cast<float>(wc02), static_cast<float>(wc11),
+                          static_cast<float>(wc12), static_cast<float>(wc22),
+                          static_cast<float>(source.weight),
+                          static_cast<float>(source.intensity)});
+      if (newly_added != nullptr) newly_added->push_back(world_mean);
+      continue;
+    }
+    const double tw = static_cast<double>(target->weight);
+    const double sw = source.weight;
+    const double combined_weight = tw + sw;
+    const double inv_w = 1.0 / combined_weight;
+    const double tmx = static_cast<double>(target->mx);
+    const double tmy = static_cast<double>(target->my);
+    const double tmz = static_cast<double>(target->mz);
+    const double nmx = (tmx * tw + world_mean.x * sw) * inv_w;
+    const double nmy = (tmy * tw + world_mean.y * sw) * inv_w;
+    const double nmz = (tmz * tw + world_mean.z * sw) * inv_w;
+    const double dtx = tmx - nmx;
+    const double dty = tmy - nmy;
+    const double dtz = tmz - nmz;
+    const double dsx = world_mean.x - nmx;
+    const double dsy = world_mean.y - nmy;
+    const double dsz = world_mean.z - nmz;
+    target->c00 = static_cast<float>(
+        (tw * (static_cast<double>(target->c00) + dtx * dtx) +
+         sw * (wc00 + dsx * dsx)) * inv_w);
+    target->c01 = static_cast<float>(
+        (tw * (static_cast<double>(target->c01) + dtx * dty) +
+         sw * (wc01 + dsx * dsy)) * inv_w);
+    target->c02 = static_cast<float>(
+        (tw * (static_cast<double>(target->c02) + dtx * dtz) +
+         sw * (wc02 + dsx * dsz)) * inv_w);
+    target->c11 = static_cast<float>(
+        (tw * (static_cast<double>(target->c11) + dty * dty) +
+         sw * (wc11 + dsy * dsy)) * inv_w);
+    target->c12 = static_cast<float>(
+        (tw * (static_cast<double>(target->c12) + dty * dtz) +
+         sw * (wc12 + dsy * dsz)) * inv_w);
+    target->c22 = static_cast<float>(
+        (tw * (static_cast<double>(target->c22) + dtz * dtz) +
+         sw * (wc22 + dsz * dsz)) * inv_w);
+    target->mx = static_cast<float>(nmx);
+    target->my = static_cast<float>(nmy);
+    target->mz = static_cast<float>(nmz);
+    target->intensity = static_cast<float>(
+        (static_cast<double>(target->intensity) * tw + source.intensity * sw) *
+        inv_w);
+    target->weight = static_cast<float>(combined_weight);
+  }
+}
+
 struct OutputPoint {
   float x;
   float y;
   float z;
   float intensity;
 };
+
+void write_map_pcd(const std::filesystem::path& path,
+                   const CompactVoxelMap& map) {
+  std::vector<VoxelKey> keys;
+  keys.reserve(map.size());
+  map.for_each([&](const VoxelKey& key, const CompactMapVoxel&) {
+    keys.push_back(key);
+  });
+  std::sort(keys.begin(), keys.end(),
+            [](const VoxelKey& left, const VoxelKey& right) {
+              if (left.x != right.x) return left.x < right.x;
+              if (left.y != right.y) return left.y < right.y;
+              return left.z < right.z;
+            });
+  std::ofstream output(path, std::ios::binary);
+  output << "# .PCD v0.7 - Point Cloud Data file format\n"
+         << "VERSION 0.7\nFIELDS x y z intensity\nSIZE 4 4 4 4\n"
+         << "TYPE F F F F\nCOUNT 1 1 1 1\nWIDTH " << keys.size()
+         << "\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS " << keys.size()
+         << "\nDATA binary\n";
+  for (const auto& key : keys) {
+    const auto& voxel = *map.find(key);
+    const OutputPoint point{voxel.mx, voxel.my, voxel.mz, voxel.weight};
+    output.write(reinterpret_cast<const char*>(&point), sizeof(point));
+  }
+}
 
 void write_map_pcd(const std::filesystem::path& path, const VoxelMap& map) {
   std::vector<VoxelKey> keys;
@@ -2838,7 +3152,11 @@ class Probe {
         pool_(arguments_.threads),
         imu_samples_(imu_samples),
         orientations_(orientations) {
-    map_.reserve(arguments_.map_leaf <= 0.10 ? 131072U : 16384U);
+    if (arguments_.point_to_plane) {
+      compact_map_.reserve(arguments_.map_leaf <= 0.10 ? 131072U : 16384U);
+    } else {
+      map_.reserve(arguments_.map_leaf <= 0.10 ? 131072U : 16384U);
+    }
     if (arguments_.lio_iekf) {
       iekf_.initialize(imu_samples_, arguments_.estimate_gyro_bias_s, 9.80665);
     }
@@ -2895,7 +3213,7 @@ class Probe {
             : 0.0;
     double previous_cost = std::numeric_limits<double>::infinity();
 
-    if (!map_.empty() && frames_integrated_ >= arguments_.init_frames &&
+    if (!compact_map_.empty() && frames_integrated_ >= arguments_.init_frames &&
         metrics.source_voxels >= 6U && arguments_.point_to_plane) {
       struct CachedPlane {
         VoxelKey key{};
@@ -2985,7 +3303,7 @@ class Probe {
               entry.populated = 1U;
               entry.valid = 0U;
               const TargetAggregate target = query_and_aggregate_p2p(
-                  map_, pw, arguments_.map_leaf, inv_map_leaf,
+                  compact_map_, pw, arguments_.map_leaf, inv_map_leaf,
                   arguments_.neighbors, arguments_.cov_regularization);
               if (target.valid && target.selected >= 3U) {
                 Vec3 normal{};
@@ -3364,16 +3682,22 @@ class Probe {
         normalized(multiply(conjugate(initial_pose.rotation), pose.rotation));
     metrics.rotation_deg = quaternion_angle_degrees(relative_rotation);
     metrics.pose = pose;
-    metrics.target_voxels = map_.size();
+    metrics.target_voxels = map_size();
 
     const auto o9_start = now_ns();
     last_new_voxels_.clear();
-    integrate_map(source, pose, arguments_.map_leaf, map_,
-                  arguments_.stream_json ? &last_new_voxels_ : nullptr);
+    if (arguments_.point_to_plane) {
+      integrate_map_compact(
+          source, pose, arguments_.map_leaf, compact_map_,
+          arguments_.stream_json ? &last_new_voxels_ : nullptr);
+    } else {
+      integrate_map(source, pose, arguments_.map_leaf, map_,
+                    arguments_.stream_json ? &last_new_voxels_ : nullptr);
+    }
     ++frames_integrated_;
     metrics.stage_ns[9] = now_ns() - o9_start;
     metrics.logical_bytes[9] += source.size() * 80U;
-    metrics.target_voxels = map_.size();
+    metrics.target_voxels = map_size();
 
     if (has_previous_pose_ && frames_integrated_ > arguments_.init_frames) {
       const Quaternion prev_conj = conjugate(previous_pose_.rotation);
@@ -3405,6 +3729,18 @@ class Probe {
     return map_;
   }
 
+  std::size_t map_size() const {
+    return arguments_.point_to_plane ? compact_map_.size() : map_.size();
+  }
+
+  void write_map(const std::filesystem::path& path) const {
+    if (arguments_.point_to_plane) {
+      write_map_pcd(path, compact_map_);
+    } else {
+      write_map_pcd(path, map_);
+    }
+  }
+
  private:
   static double correspondence_candidates_sum(
       const std::vector<Correspondence>& correspondences) {
@@ -3429,6 +3765,7 @@ class Probe {
   const std::vector<ImuSample>& imu_samples_;
   const std::vector<Quaternion>& orientations_;
   VoxelMap map_;
+  CompactVoxelMap compact_map_;
   FlatAccumulatorMap o1_scratch_;
   ParallelVoxelScratch o1_parallel_scratch_;
   LioIekf iekf_;
@@ -3957,17 +4294,17 @@ int run_live_udp(const Arguments& args) {
   write_iteration_timings(args.output / "iteration_timings.csv",
                           probe.iteration_metrics());
   write_trajectory(args.output / "trajectory.csv", frame_metrics);
-  write_map_pcd(args.output / "map.pcd", probe.map());
+  probe.write_map(args.output / "map.pcd");
   write_summary(args, frame_metrics, probe.iteration_metrics(),
-                probe.map().size(), skipped_partial_frames);
+                probe.map_size(), skipped_partial_frames);
   if (args.stream_json) {
     std::cout << "{\"type\":\"done\",\"frames\":" << frame_metrics.size()
-              << ",\"map_voxels\":" << probe.map().size() << "}\n"
+              << ",\"map_voxels\":" << probe.map_size() << "}\n"
               << std::flush;
   } else {
     std::cout << "VGICP_PROBE_DONE frames=" << frame_metrics.size()
               << " iterations=" << probe.iteration_metrics().size()
-              << " map_voxels=" << probe.map().size() << '\n';
+              << " map_voxels=" << probe.map_size() << '\n';
   }
   return frame_metrics.empty() ? 4 : 0;
 }
@@ -4285,18 +4622,18 @@ int main(int argc, char** argv) {
     write_iteration_timings(args.output / "iteration_timings.csv",
                             probe.iteration_metrics());
     write_trajectory(args.output / "trajectory.csv", frame_metrics);
-    write_map_pcd(args.output / "map.pcd", probe.map());
+    probe.write_map(args.output / "map.pcd");
     write_summary(args, frame_metrics, probe.iteration_metrics(),
-                  probe.map().size(), skipped_partial_frames);
+                  probe.map_size(), skipped_partial_frames);
 
     if (args.stream_json) {
       std::cout << "{\"type\":\"done\",\"frames\":" << frame_metrics.size()
-                << ",\"map_voxels\":" << probe.map().size() << "}\n"
+                << ",\"map_voxels\":" << probe.map_size() << "}\n"
                 << std::flush;
     } else {
       std::cout << "VGICP_PROBE_DONE frames=" << frame_metrics.size()
                 << " iterations=" << probe.iteration_metrics().size()
-                << " map_voxels=" << probe.map().size() << '\n';
+                << " map_voxels=" << probe.map_size() << '\n';
     }
     return frame_metrics.empty() ? 4 : 0;
   } catch (const std::exception& error) {
