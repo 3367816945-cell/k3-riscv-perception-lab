@@ -420,6 +420,15 @@ const char* affinity_class(std::uint64_t mask) {
   return "mixed";
 }
 
+inline void cpu_pause_hint() {
+#if defined(__riscv)
+  // RISC-V Zihintpause (0x0100000f): low-power spin wait, NOP if unsupported
+  asm volatile(".word 0x0100000f" ::: "memory");
+#else
+  asm volatile("" ::: "memory");
+#endif
+}
+
 class WorkerPool {
  public:
   explicit WorkerPool(int threads) : thread_count_(std::max(threads, 1)) {
@@ -429,9 +438,10 @@ class WorkerPool {
   }
 
   ~WorkerPool() {
+    stopping_.store(true, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      stopping_ = true;
+      generation_.fetch_add(1U, std::memory_order_release);
     }
     start_cv_.notify_all();
     for (auto& worker : workers_) {
@@ -449,16 +459,17 @@ class WorkerPool {
       return;
     }
 
-    {
+    body_ = &body;
+    task_count_ = count;
+    task_grain_ = std::max<std::size_t>(grain, 1U);
+    next_.store(0U, std::memory_order_relaxed);
+    completed_workers_.store(0U, std::memory_order_relaxed);
+    generation_.fetch_add(1U, std::memory_order_seq_cst);
+
+    if (sleeping_workers_.load(std::memory_order_seq_cst) > 0U) {
       std::lock_guard<std::mutex> lock(mutex_);
-      body_ = &body;
-      task_count_ = count;
-      task_grain_ = std::max<std::size_t>(grain, 1U);
-      next_.store(0U, std::memory_order_relaxed);
-      completed_workers_ = 0U;
-      ++generation_;
+      start_cv_.notify_all();
     }
-    start_cv_.notify_all();
 
     while (true) {
       const std::size_t begin =
@@ -468,25 +479,44 @@ class WorkerPool {
       for (std::size_t index = begin; index < end; ++index) body(index);
     }
 
-    std::unique_lock<std::mutex> lock(mutex_);
-    completed_cv_.wait(lock, [this] {
-      return completed_workers_ == workers_.size();
-    });
+    const std::size_t expected = workers_.size();
+    while (completed_workers_.load(std::memory_order_acquire) < expected) {
+      cpu_pause_hint();
+    }
     body_ = nullptr;
   }
 
  private:
   void worker_loop() {
+    constexpr std::uint32_t kSpinBeforePark = 24000U;
     std::uint64_t seen_generation = 0U;
     while (true) {
-      {
-        std::unique_lock<std::mutex> lock(mutex_);
-        start_cv_.wait(lock, [this, seen_generation] {
-          return stopping_ || generation_ != seen_generation;
-        });
-        if (stopping_) return;
-        seen_generation = generation_;
+      std::uint64_t cur_gen = generation_.load(std::memory_order_acquire);
+      if (cur_gen == seen_generation) {
+        std::uint32_t spins = 0U;
+        while (cur_gen == seen_generation && spins < kSpinBeforePark) {
+          if (stopping_.load(std::memory_order_relaxed)) return;
+          cpu_pause_hint();
+          cur_gen = generation_.load(std::memory_order_acquire);
+          ++spins;
+        }
+        if (cur_gen == seen_generation) {
+          sleeping_workers_.fetch_add(1U, std::memory_order_seq_cst);
+          {
+            std::unique_lock<std::mutex> lock(mutex_);
+            start_cv_.wait(lock, [this, seen_generation] {
+              return stopping_.load(std::memory_order_relaxed) ||
+                     generation_.load(std::memory_order_seq_cst) !=
+                         seen_generation;
+            });
+          }
+          sleeping_workers_.fetch_sub(1U, std::memory_order_seq_cst);
+          if (stopping_.load(std::memory_order_acquire)) return;
+          cur_gen = generation_.load(std::memory_order_acquire);
+        }
       }
+      if (stopping_.load(std::memory_order_acquire)) return;
+      seen_generation = cur_gen;
 
       while (true) {
         const std::size_t begin =
@@ -498,11 +528,7 @@ class WorkerPool {
         }
       }
 
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ++completed_workers_;
-      }
-      completed_cv_.notify_one();
+      completed_workers_.fetch_add(1U, std::memory_order_release);
     }
   }
 
@@ -510,14 +536,14 @@ class WorkerPool {
   std::vector<std::thread> workers_;
   std::mutex mutex_;
   std::condition_variable start_cv_;
-  std::condition_variable completed_cv_;
   const std::function<void(std::size_t)>* body_{nullptr};
   std::size_t task_count_{0};
   std::size_t task_grain_{1};
-  std::size_t completed_workers_{0};
-  std::uint64_t generation_{0};
-  bool stopping_{false};
-  std::atomic<std::size_t> next_{0};
+  alignas(64) std::atomic<std::uint64_t> generation_{0};
+  alignas(64) std::atomic<std::size_t> completed_workers_{0};
+  alignas(64) std::atomic<std::uint32_t> sleeping_workers_{0};
+  alignas(64) std::atomic<bool> stopping_{false};
+  alignas(64) std::atomic<std::size_t> next_{0};
 };
 
 std::string implementation_name() {

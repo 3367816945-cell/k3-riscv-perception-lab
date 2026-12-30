@@ -165,6 +165,32 @@
 
 - 默认 VGICP 路径验证通过 `LEGACY_COMPAT_EXACT_MATCH`，已部署至 K3 `/root/k3-skylandx/bin/vgicp_probe`。
 
+---
+
+## Phase 8：K3 X100 真实硅片微架构全息探测与硬件感知优化（2026-12-30 完成）
+
+### 1. K3 X100 实测硬件微架构画像（[tools/k3_uarch_probe.cpp](tools/k3_uarch_probe.cpp) & [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md)）
+直接在 K3 真机上实测出此前未测量的关键物理边界：
+- **真实 ISA 扩展**：`rv64gcv` 之外还支持 `zba/zbb/zbc/zbs`、`zfa`（单指令 `fround.d`）、`zicond`（`czero`）、`zihintpause`、`zicbop`；此前仅用 `-march=rv64gcv` 封印了这些硬件加速单元。
+- **真实 Cache / DDR 延迟阶梯（2.00 GHz）**：L1D（`64 KB`, 4-way）=`2.00 ns (4.0 cycles)`；L2（双 Cluster 各共享 `4 MB`, 16-way，有效甜区 ≤ 2–3 MB）=`11.0–13.0 ns (22–26 cycles)`；DDR（≥ 6 MB）=`156–173 ns (313–345 cycles)`。
+- **真实带宽**：1T L1D `31.32 GB/s`、1T L2 `18.78 GB/s`、1T DDR `6.11 GB/s`、4T 单 Cluster DDR `10.06 GB/s`、8T 双 Cluster DDR `16.95 GB/s`（`1.68×`）。
+- **核间通信与屏障**：同簇乒乓 `232.2 ns RTT` vs 跨簇 `414.9 ns RTT`（`1.79×`）；8 核屏障 `futex(cv)` = `33.18 µs` vs `Zihintpause` 用户态自旋 = **`0.83 µs`（快 `40.0×`）**。
+- **RVV 1.0 真实吞吐**：`FP64 e64m1` `12.75 GFLOP/s`、`FP64 e64m2` `15.95 GFLOP/s`（+25%）、`FP32 e32m1` `31.94 GFLOP/s`（2.0×）、`vfrdiv.vf` `66.15 cyc/inst`、`vfredusum` `10.01 cyc/inst`。
+
+### 2. 硬件感知优化落地与 K3 真机闭环
+1. 启用 K3 完整 RVA23 扩展 `-march=rv64gcv_zba_zbb_zbc_zbs_zfa_zicond`（`objdump` 实证发射 `fround=18`、`sh123add=433`、`czero=14`、`floor_call=0`）。
+2. 将 `WorkerPool` 升级为 **Hybrid `Zihintpause` Spin-then-Park Barrier**（`seq_cst` 序保证 RVWMO 弱内存序下零 lost-wakeup；帧内热态 `0.83 µs` 零内核陷入唤醒，帧间空闲自动休眠 0% 占空比）。
+
+| 数据集与模式（K3 8 核 X100） | Phase 7 | **Phase 8（RVA23 + `Zihintpause`）** | 总耗时（实时倍率） | 精度与收敛验证 |
+| --- | ---: | ---: | ---: | --- |
+| **`live_10s` HP-10Hz（6 cm，81k vox）** | 5.74 ms | **`4.88 ms`（首次破 5 ms！）** | **`485.7 ms`（20.6× 实时）** | `1.301 mm`（0 误差） |
+| **`live_10s` IEKF-10Hz（6 cm，81k vox）** | 5.75 ms | **`5.07 ms`** | **`505.9 ms`（19.8× 实时）** | `1.338 mm`（0 误差） |
+| **`live_10s` HP-5Hz（6 cm，81k vox）** | 9.37 ms | **`8.67 ms`** | **`429.9 ms`（23.3× 实时）** | `0.558 mm`（0 误差） |
+| **`live_10s` IEKF-5Hz（6 cm，81k vox）** | 9.93 ms | **`8.83 ms`** | **`433.3 ms`（23.1× 实时）** | `0.566 mm`，47/47 收敛 |
+| **`calib_25s` 动态 IEKF-10Hz（250 帧）** | 1.80 ms | **`1.50 ms`** | **`386.9 ms`（64.6× 实时）** | `236/247 (95.5%)`（0 误差） |
+
+- `calib_25s` 内核 `sys` 时间从 `0.385 s → 0.085 s`（**-78%**）；默认路径 `LEGACY_COMPAT_EXACT_MATCH` 通过，已部署至 K3 `/root/k3-skylandx/bin/vgicp_probe`。
+
 
 
 

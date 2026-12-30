@@ -23,20 +23,20 @@ SkylandX C01 (UDP: 216k pts/s + 200 Hz IMU)
 ### Key Technical Components
 - **State Estimation**: Point-to-Plane scan-to-map registration tightly coupled with an 18-DoF Error-State Iterated Extended Kalman Filter (ES-IEKF) over `[R, p, v, b_g, b_a, g]`.
 - **Spatial Indexing**: Compact open-addressing hash map (16 bytes/slot index table + contiguous voxel storage) to maintain cache locality on embedded RISC-V cores.
-- **Systems Optimization**: Lock-free 8-thread spatial-slab parallel voxelization (preserving 3D cache locality), Structure-of-Arrays (SoA) `RVV 1.0` kernels (point-to-plane residual, Geman-McClure, rank-1 Hessian reduction, and batch packet deskew with zero vector register spills), single-pass origin-shifted neighborhood covariance aggregation, and pointer-aliasing elimination (`__restrict__` + register hoisting).
+- **Systems Optimization**: Lock-free 8-thread spatial-slab parallel voxelization (preserving 3D cache locality), Structure-of-Arrays (SoA) `RVV 1.0` kernels (zero vector register spills), hybrid `Zihintpause` spin-then-park thread barrier (0.83 µs vs 33.2 µs `futex`), full K3 RVA23 ISA targeting (`zba/zbb/zbc/zbs/zfa/zicond`), single-pass origin-shifted covariance aggregation, and pointer-aliasing elimination. See [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md) for full silicon micro-characterization.
 - **Targetless Calibration**: Motion-based hand-eye calibration (`tools/calibrate_lidar_imu.py`) using Wahba/SVD alignment and cross-correlation to estimate LiDAR-IMU extrinsic rotation, time offset, gyro bias, and accelerometer scale without a turntable or calibration target.
 - **Live Visualization**: Zero-dependency browser WebGL2 point-cloud and trajectory viewer (`demo_web/`) streamed over HTTP Server-Sent Events (SSE).
 
-## Measured Benchmarks (SpacemiT K3 · 8-Core X100 · RV64GCV)
+## Measured Benchmarks (SpacemiT K3 · 8-Core X100 · RV64GCV + RVA23)
 
-All numbers below are measured on real K3 hardware using live SkylandX C01 captures (`reports/skylandx-c01-k3-high-precision-20261225.json` and `PROJECT_LOG.md`).
+All numbers below are measured on real K3 hardware using live SkylandX C01 captures (`docs/K3_X100_UARCH.md`, `reports/skylandx-c01-k3-high-precision-20261225.json`, and `PROJECT_LOG.md`).
 
 | Workload | Mode | Voxel Size | Latency P50 / P99 | Static Drift (10 s) / Convergence | Map Voxels |
 | --- | --- | ---: | ---: | --- | ---: |
-| Indoor static (10 s) | 10 Hz Point-to-Plane | 6 cm | 5.74 / 7.60 ms | 1.30 mm final / 2.67 mm max | 81,211 |
-| Indoor static (10 s) | 10 Hz 18-DoF ES-IEKF | 6 cm | 5.75 / 6.86 ms | 1.34 mm final / 2.98 mm max | 81,215 |
-| Indoor static (10 s) | 5 Hz 18-DoF ES-IEKF | 6 cm | 9.93 / 11.44 ms | 0.57 mm final / 1.16 mm max | 81,156 |
-| Handheld 3-axis motion (25 s) | 10 Hz 18-DoF ES-IEKF | 8 cm | 1.80 / 2.51 ms | 95.5% frame convergence (54.6× real-time) | 6,099 |
+| Indoor static (10 s) | 10 Hz Point-to-Plane | 6 cm | 4.88 / 7.86 ms | 1.30 mm final (20.6× real-time) | 81,211 |
+| Indoor static (10 s) | 10 Hz 18-DoF ES-IEKF | 6 cm | 5.07 / 8.89 ms | 1.34 mm final (19.8× real-time) | 81,215 |
+| Indoor static (10 s) | 5 Hz 18-DoF ES-IEKF | 6 cm | 8.83 / 10.82 ms | 0.57 mm final (23.1× real-time) | 81,156 |
+| Handheld 3-axis motion (25 s) | 10 Hz 18-DoF ES-IEKF | 8 cm | 1.50 / 3.68 ms | 95.5% frame convergence (64.6× real-time) | 6,099 |
 | Live UDP stream (5 s) | 10 Hz Handheld UDP | 8 cm | 8.12 / 9.11 ms | 2.62 mm final / 0.120° max rot | 4,856 |
 
 - **Calibration result** (`config/skylandx_imu_calib.json`): 25 s handheld 3-axis excitation yielded `0.970` angular-velocity cosine similarity, `1.43°` extrinsic yaw offset, and `-4.0 ms` LiDAR-IMU time offset.
@@ -47,7 +47,7 @@ All numbers below are measured on real K3 hardware using live SkylandX C01 captu
 Requires a C++17 compiler (`g++` or `clang++`) and Livox SDK2 headers (`third_party/Livox-SDK2/include`):
 
 ```bash
-g++ -O3 -std=c++17 -march=rv64gcv -pthread \
+g++ -O3 -std=c++17 -march=rv64gcv_zba_zbb_zbc_zbs_zfa_zicond -pthread \
   -Ithird_party/Livox-SDK2/include -Isrc \
   src/vgicp_probe.cpp -o build/vgicp_probe
 ```
