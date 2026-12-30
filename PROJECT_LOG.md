@@ -243,10 +243,11 @@
    - 在 200 Hz IMU 传播窗口内联合检测去偏角速度与加速度模长偏差，静止时施加 3×3 解析求逆速度观测更新（$z = v = 0$），有效抑制待机积分漂移，动态运动零误触发。
 3. **可复现公开数据包与 `SHA256SUMS.txt` 校验脚本（[scripts/k3-repro-bundle.ps1](scripts/k3-repro-bundle.ps1)）**：
    - 支持 `-Action pack` 一键从 K3 拉取实采数据集打包并生成 `SHA256SUMS.txt` 供 GitHub Release 发布，支持 `-Action verify` 一键哈希校验。
-4. **单元测试验证（WSL2 `g++` 本地全量通过；K3 当前关机，待下次上电同步复测）**：
-   - `ES-IEKF Gravity Alignment (25 deg tilt)`：`up_err = 1.18e-15`, `g_err = 7.11e-15`（**PASS**）
-   - `ES-IEKF ZUPT standstill/dynamic gate`：`triggers = 5/5`, 0.30 m/s 扰动 5 帧压至 `0.0034 m/s`, 动态旋转误触发 `0`（**PASS**）
-   - 全套 5 项单测与模块化 `vgicp_probe` 编译通过。
+4. **K3 真机全量实测验收（8 核 X100，RVA23 + RVV 1.0）**：
+   - **5/5 独立单测全 PASS**（`rvv_kernel_bench`）：`accumulate_p2p_chunk`（4,096 对）纯算子加速 **`4.85×`**（`706.30 → 145.57 µs`），25° 倾斜重力对齐 `up_err = 8.78e-16`，ZUPT 静止 5/5 触发、动态 0 误触；
+   - **`calib_25s` 25 秒手持动态三轴（`--lio-iekf --align-gravity --zupt`）**：帧收敛率从 `236/247 (95.5%)` 跃升至 **`243/247 (98.4%)`**，总迭代从 `1,103 → 1,022`（-7.3%），地图体素从 `6,099 → 5,990`（更紧致），P50 = **`1.50 ms`**；
+   - **`live_10s` 10 秒静态 6 cm（`--lio-iekf --align-gravity --zupt`）**：自动校正出 `3.70°` 摆放倾角，末帧位移 `1.338 → 1.300 mm`，收敛率 `93/97 → 94/97`，P50 = **`4.49 ms`**；
+   - **公开可复现包**：已在本地 `artifacts/repro_bundle/` 打包并校验通过 `skylandx_c01_static_10s.zip`、`skylandx_c01_handheld_25s.zip` 及 `SHA256SUMS.txt`；正式二进制已部署至 K3 `/root/k3-skylandx/bin/vgicp_probe`。
 
 
 

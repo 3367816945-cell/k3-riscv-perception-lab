@@ -36,10 +36,10 @@ All numbers below are measured on real K3 hardware using live SkylandX C01 captu
 | Indoor static (10 s) | 10 Hz Point-to-Plane | 6 cm | 4.25 / 6.97 ms | 1.30 mm final (23.3× real-time) | 81,211 |
 | Indoor static (10 s) | 10 Hz 18-DoF ES-IEKF | 6 cm | 4.39 / 7.94 ms | 1.34 mm final (22.1× real-time) | 81,215 |
 | Indoor static (10 s) | 5 Hz 18-DoF ES-IEKF | 6 cm | 7.94 / 12.33 ms | 0.57 mm final (24.7× real-time) | 81,156 |
-| Handheld 3-axis motion (25 s) | 10 Hz 18-DoF ES-IEKF | 8 cm | 1.44 / 2.47 ms | 95.5% frame convergence (68.6× real-time) | 6,099 |
+| Handheld 3-axis motion (25 s) | 10 Hz 18-DoF ES-IEKF (`--align-gravity --zupt`) | 8 cm | 1.50 / 4.22 ms | 98.4% frame convergence (243/247) | 5,990 |
 | Live UDP stream (10 s, real radar) | 10 Hz Point-to-Plane | 6 cm | 5.52 / 10.19 ms (1.59 ms compute) | 2.08 mm final / 97.9% convergence | 7,426 |
 
-- **Standalone RVV 1.0 Kernel Benchmark** (`tools/rvv_kernel_bench.cpp` on single K3 X100 core, 4,096 matched pairs): `accumulate_p2p_chunk` achieves **`4.59×`** speedup over scalar (`699.72 µs → 152.37 µs`, max relative error `1.41e-15`).
+- **Standalone RVV 1.0 Kernel Benchmark** (`tools/rvv_kernel_bench.cpp` on single K3 X100 core, 4,096 matched pairs): `accumulate_p2p_chunk` achieves **`4.85×`** speedup over scalar (`706.30 µs → 145.57 µs`, max relative error `1.41e-15`), with all 5 unit tests (RVV kernels, `VoxelBlockMap`, 25° gravity alignment, and ZUPT gate) passing on K3.
 - **Calibration result** (`config/skylandx_imu_calib.json`): 25 s handheld 3-axis excitation yielded `0.970` angular-velocity cosine similarity, `1.43°` extrinsic yaw offset, and `-4.0 ms` LiDAR-IMU time offset.
 
 ## Quick Start
