@@ -36,6 +36,7 @@
 #include "livox_record_format.h"
 
 #include "k3_lio/es_iekf.hpp"
+#include "k3_lio/lidar_source.hpp"
 #include "k3_lio/math_types.hpp"
 #include "k3_lio/rvv_p2p_kernels.hpp"
 #include "k3_lio/voxel_block_map.hpp"
@@ -287,6 +288,9 @@ struct Arguments {
   bool constant_velocity{false};
   bool stream_json{false};
   std::string live_udp_host;
+  std::string lidar_profile{"skylandx_c01"};
+  std::uint16_t point_port{0};
+  std::uint16_t imu_port{0};
   double live_seconds{30.0};
   bool rvv_o1{false};
   bool rvv_o6{true};
@@ -491,6 +495,12 @@ Arguments parse_arguments(int argc, char** argv) {
       args.stream_json = true;
     } else if (argument == "--live-udp") {
       args.live_udp_host = value();
+    } else if (argument == "--lidar") {
+      args.lidar_profile = value();
+    } else if (argument == "--point-port") {
+      args.point_port = static_cast<std::uint16_t>(std::stoul(value()));
+    } else if (argument == "--imu-port") {
+      args.imu_port = static_cast<std::uint16_t>(std::stoul(value()));
     } else if (argument == "--seconds") {
       args.live_seconds = std::stod(value());
     } else if (argument == "--handheld") {
@@ -2748,16 +2758,16 @@ int bind_udp_socket(const std::string& host, std::uint16_t port) {
 }
 
 int run_live_udp(const Arguments& args) {
-  constexpr std::uint16_t kPointPort = 56301;
-  constexpr std::uint16_t kImuPort = 56401;
-  constexpr std::size_t kHeaderBytes = 36;
-  constexpr std::size_t kPointPktBytes = 1380;
-  constexpr std::size_t kImuPktBytes = 60;
-  constexpr std::size_t kPointsPerPkt = 96;
-  constexpr std::uint64_t kPacketSpanNs = 240000ULL;
+  const k3_lio::LidarProfileSpec profile =
+      k3_lio::parse_lidar_profile(args.lidar_profile);
+  auto decoder = k3_lio::make_udp_decoder(profile);
+  const std::uint16_t point_port =
+      args.point_port != 0U ? args.point_port : profile.default_point_port;
+  const std::uint16_t imu_port =
+      args.imu_port != 0U ? args.imu_port : profile.default_imu_port;
 
-  const int pt_fd = bind_udp_socket(args.live_udp_host, kPointPort);
-  const int imu_fd = bind_udp_socket(args.live_udp_host, kImuPort);
+  const int pt_fd = bind_udp_socket(args.live_udp_host, point_port);
+  const int imu_fd = bind_udp_socket(args.live_udp_host, imu_port);
   const int max_fd = std::max(pt_fd, imu_fd) + 1;
 
   std::vector<ImuSample> imu_samples;
@@ -2766,7 +2776,6 @@ int run_live_udp(const Arguments& args) {
   std::vector<FrameMetrics> frame_metrics;
   std::size_t skipped_partial_frames = 0;
 
-  SensorClock32 clock;
   Vec3 gyro_bias{};
   Vec3 gyro_bias_sum{};
   std::size_t gyro_bias_count = 0;
@@ -2827,7 +2836,8 @@ int run_live_udp(const Arguments& args) {
     has_frame = false;
   };
 
-  std::array<std::uint8_t, 2048> buf{};
+  std::array<std::uint8_t, 4096> buf{};
+  std::array<k3_lio::GenericPoint, 256> decoded_pts{};
   while (now_ns() < deadline_wall) {
     fd_set rfds;
     FD_ZERO(&rfds);
@@ -2839,13 +2849,12 @@ int run_live_udp(const Arguments& args) {
 
     if (FD_ISSET(imu_fd, &rfds)) {
       const ssize_t n = ::recv(imu_fd, buf.data(), buf.size(), 0);
-      if (n == static_cast<ssize_t>(kImuPktBytes)) {
-        std::uint32_t raw_ts = 0;
-        std::memcpy(&raw_ts, buf.data() + 28, sizeof(raw_ts));
-        const std::uint64_t ts_ns = clock.unwrap(raw_ts);
-        float vals[6]{};
-        std::memcpy(vals, buf.data() + kHeaderBytes, sizeof(vals));
-        const Vec3 g{vals[0], vals[1], vals[2]};
+      k3_lio::GenericImu imu_pkt{};
+      if (n > 0 &&
+          decoder->decode_imu(buf.data(), static_cast<std::size_t>(n),
+                              imu_pkt)) {
+        const std::uint64_t ts_ns = imu_pkt.timestamp_ns;
+        const Vec3 g = imu_pkt.gyro_rad_s;
         if (imu_start_ns == 0U) imu_start_ns = ts_ns;
         if (!gyro_bias_locked) {
           gyro_bias_sum = add(gyro_bias_sum, g);
@@ -2875,10 +2884,12 @@ int run_live_udp(const Arguments& args) {
     if (FD_ISSET(pt_fd, &rfds)) {
       const auto pkt_start = now_ns();
       const ssize_t n = ::recv(pt_fd, buf.data(), buf.size(), 0);
-      if (n != static_cast<ssize_t>(kPointPktBytes)) continue;
-      std::uint32_t raw_ts = 0;
-      std::memcpy(&raw_ts, buf.data() + 28, sizeof(raw_ts));
-      const std::uint64_t ts_ns = clock.unwrap(raw_ts);
+      if (n <= 0) continue;
+      std::uint64_t ts_ns = 0;
+      const std::size_t count = decoder->decode_points(
+          buf.data(), static_cast<std::size_t>(n), ts_ns, decoded_pts.data(),
+          decoded_pts.size());
+      if (count == 0U) continue;
       if (base_timestamp_ns == 0U) base_timestamp_ns = ts_ns;
       if (ts_ns < base_timestamp_ns) continue;
       const std::size_t frame_index =
@@ -2896,14 +2907,13 @@ int run_live_udp(const Arguments& args) {
       }
       const Quaternion rel = normalized(
           multiply(conjugate(frame.reference.rotation), live_orientation));
-      const auto* raw = reinterpret_cast<const LivoxLidarCartesianHighRawPoint*>(
-          buf.data() + kHeaderBytes);
-      for (std::size_t i = 0; i < kPointsPerPkt; ++i) {
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto& gp = decoded_pts[i];
         if (args.filter_zero_points &&
-            raw[i].x == 0 && raw[i].y == 0 && raw[i].z == 0) {
+            gp.x == 0.0 && gp.y == 0.0 && gp.z == 0.0) {
           continue;
         }
-        Vec3 pt{raw[i].x * 0.001, raw[i].y * 0.001, raw[i].z * 0.001};
+        Vec3 pt{gp.x, gp.y, gp.z};
         if (min_range_sq > 0.0 || max_range_sq > 0.0) {
           const double r2 = dot(pt, pt);
           if ((min_range_sq > 0.0 && r2 < min_range_sq) ||
@@ -2914,9 +2924,9 @@ int run_live_udp(const Arguments& args) {
         if (args.deskew && has_imu) {
           pt = rotate(rel, pt);
         }
-        frame.points.push_back({pt, static_cast<double>(raw[i].reflectivity)});
+        frame.points.push_back({pt, static_cast<double>(gp.intensity)});
       }
-      frame.end_ns = std::max(frame.end_ns, ts_ns + kPacketSpanNs);
+      frame.end_ns = std::max(frame.end_ns, ts_ns + profile.packet_span_ns);
       frame.o0_ns += now_ns() - pkt_start;
     }
   }

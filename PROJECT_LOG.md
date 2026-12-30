@@ -281,3 +281,15 @@
 - **原生 `--live-udp --handheld` 实板联调**：直收 SkylandX C01 实时 UDP 跑通，单帧耗时 **P50 = 6.58 ms / P99 = 7.54 ms**；并现场捕获修复了结束瞬间残缺尾帧（仅 4 ms）导致位姿跳变的边界 Bug（补齐 `min_frame_fill` 守卫）。
 
 
+
+## Phase 13 — Sensor-Agnostic LiDAR Adapter Interface (`mid360` / `skylandx_c01` / `generic`) & Bilingual README
+
+- **Motivation**: Decouple live UDP ingestion in `src/vgicp_probe.cpp` from SkylandX C01 specifics so the K3 engine directly supports **Livox Mid-360** (64-bit timestamps, Cartesian High/Low packets), **SkylandX C01 / RoboLidar V65** (32-bit unwrapped timestamps), and arbitrary 3D LiDARs via a zero-dependency `K3LI` binary UDP protocol.
+- **Changes**:
+  - Added header-only `include/k3_lio/lidar_source.hpp` defining `GenericPoint`, `GenericImu`, `ILidarPacketDecoder`, `LivoxCompatibleUdpDecoder`, and `GenericBinaryUdpDecoder` (zero external SDK headers required for UDP decode).
+  - Wired `--lidar <skylandx_c01|mid360|generic>`, `--point-port`, and `--imu-port` into `src/vgicp_probe.cpp` (`run_live_udp`) with stack-allocated decode buffers (zero heap allocations on hot path).
+  - Added `test_lidar_source_adapters()` to `tools/rvv_kernel_bench.cpp` (CTest suite now covers 6/6 unit tests).
+  - Added bilingual GitHub documentation: `README.md` (English) and `README.zh-CN.md` (简体中文) with top-of-page language switcher.
+- **K3 Real-Board Verification**:
+  - `rvv_kernel_bench`: **6/6 PASS** (`Generic LiDAR Adapters: skylandx_c01=ok mid360=ok generic=ok`; `accumulate_p2p_chunk` `4.84×`, `rel_err=1.41e-15`).
+  - Live SkylandX C01 UDP (`--live-udp 192.168.100.150 --lidar skylandx_c01 --seconds 3 --high-precision --threads 8`): 15 frames, 5,614 voxels, 0 skipped frames, compute P50 = **`1.82 ms`**.

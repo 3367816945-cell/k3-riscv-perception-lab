@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "k3_lio/es_iekf.hpp"
+#include "k3_lio/lidar_source.hpp"
 #include "k3_lio/math_types.hpp"
 #include "k3_lio/rvv_p2p_kernels.hpp"
 #include "k3_lio/voxel_block_map.hpp"
@@ -251,6 +252,78 @@ bool test_gravity_alignment_and_zupt() {
   return grav_ok && zupt_ok;
 }
 
+bool test_lidar_source_adapters() {
+  using namespace k3_lio;
+  // 1. SkylandX C01 (32-bit wraparound timestamp + 96 CartesianHigh points)
+  auto c01 = make_udp_decoder(parse_lidar_profile("skylandx_c01"));
+  std::array<std::uint8_t, 1380> pkt{};
+  std::uint32_t ts1 = 0xFFFFFF00U;
+  std::memcpy(pkt.data() + 28, &ts1, 4);
+  std::int32_t xyz[3]{1250, -2500, 500};
+  std::memcpy(pkt.data() + 36, xyz, 12);
+  pkt[36 + 12] = 88;
+  std::array<GenericPoint, 128> pts{};
+  std::uint64_t out_ts1 = 0, out_ts2 = 0;
+  const std::size_t n1 = c01->decode_points(pkt.data(), pkt.size(), out_ts1, pts.data(), pts.size());
+  std::uint32_t ts2 = 0x00000100U;
+  std::memcpy(pkt.data() + 28, &ts2, 4);
+  const std::size_t n2 = c01->decode_points(pkt.data(), pkt.size(), out_ts2, pts.data(), pts.size());
+  const bool c01_ok = (n1 == 96U) && (n2 == 96U) &&
+                      (out_ts2 - out_ts1 == 512ULL) &&
+                      (std::fabs(pts[0].x - 1.25) < 1e-9) &&
+                      (std::fabs(pts[0].y + 2.50) < 1e-9) &&
+                      (std::fabs(pts[0].z - 0.50) < 1e-9) &&
+                      (pts[0].intensity == 88.0f);
+
+  // 2. Livox Mid-360 (64-bit timestamp + data_type=1 points & data_type=0 IMU)
+  auto mid = make_udp_decoder(parse_lidar_profile("mid360"));
+  std::array<std::uint8_t, 1380> mid_pkt{};
+  mid_pkt[10] = 1U;
+  const std::uint64_t mid_ts = 1700000000123456789ULL;
+  std::memcpy(mid_pkt.data() + 28, &mid_ts, 8);
+  std::memcpy(mid_pkt.data() + 36, xyz, 12);
+  mid_pkt[36 + 12] = 120;
+  std::uint64_t mid_out_ts = 0;
+  const std::size_t mid_n = mid->decode_points(mid_pkt.data(), mid_pkt.size(), mid_out_ts, pts.data(), pts.size());
+  std::array<std::uint8_t, 60> mid_imu_pkt{};
+  mid_imu_pkt[10] = 0U;
+  std::memcpy(mid_imu_pkt.data() + 28, &mid_ts, 8);
+  float imu_vals[6]{0.1f, -0.2f, 0.3f, 0.0f, 0.0f, 1.0f};
+  std::memcpy(mid_imu_pkt.data() + 36, imu_vals, sizeof(imu_vals));
+  GenericImu mid_imu{};
+  const bool mid_imu_ok = mid->decode_imu(mid_imu_pkt.data(), mid_imu_pkt.size(), mid_imu) &&
+                          (mid_imu.timestamp_ns == mid_ts) &&
+                          (std::fabs(mid_imu.acc_m_s2.z - 9.80665) < 1e-4);
+  const bool mid_ok = (mid_n == 96U) && (mid_out_ts == mid_ts) && mid_imu_ok;
+
+  // 3. Generic K3LI UDP decoder (sensor-agnostic 3D LiDAR)
+  auto gen = make_udp_decoder(parse_lidar_profile("generic"));
+  std::array<std::uint8_t, 16 + 32> gen_pkt{};
+  const std::uint32_t magic = GenericBinaryUdpDecoder::kMagic;
+  const std::uint16_t type = GenericBinaryUdpDecoder::kTypePoints;
+  const std::uint16_t cnt = 2;
+  const std::uint64_t gen_ts = 9876543210ULL;
+  std::memcpy(gen_pkt.data(), &magic, 4);
+  std::memcpy(gen_pkt.data() + 4, &type, 2);
+  std::memcpy(gen_pkt.data() + 6, &cnt, 2);
+  std::memcpy(gen_pkt.data() + 8, &gen_ts, 8);
+  float gp[8]{1.5f, 2.5f, -0.5f, 42.0f, 3.0f, 4.0f, 5.0f, 99.0f};
+  std::memcpy(gen_pkt.data() + 16, gp, sizeof(gp));
+  std::uint64_t gen_out_ts = 0;
+  const std::size_t gen_n = gen->decode_points(gen_pkt.data(), gen_pkt.size(), gen_out_ts, pts.data(), pts.size());
+  const bool gen_ok = (gen_n == 2U) && (gen_out_ts == gen_ts) &&
+                      (std::fabs(pts[1].x - 3.0) < 1e-6) &&
+                      (pts[1].intensity == 99.0f);
+
+  const bool ok = c01_ok && mid_ok && gen_ok;
+  std::printf("[%-4s] Generic LiDAR Adapters (skylandx_c01=%s mid360=%s generic=%s)\n",
+              ok ? "PASS" : "FAIL",
+              c01_ok ? "ok" : "FAIL",
+              mid_ok ? "ok" : "FAIL",
+              gen_ok ? "ok" : "FAIL");
+  return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -260,6 +333,7 @@ int main() {
   all_ok &= test_accumulate_p2p_chunk();
   all_ok &= test_voxel_block_map();
   all_ok &= test_gravity_alignment_and_zupt();
+  all_ok &= test_lidar_source_adapters();
   std::printf("=== RESULT: %s ===\n", all_ok ? "ALL PASSED" : "FAILED");
   return all_ok ? 0 : 1;
 }

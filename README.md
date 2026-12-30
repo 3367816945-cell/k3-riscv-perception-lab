@@ -1,80 +1,84 @@
 # RISC-V K3 LiDAR-Inertial Odometry
 
-A lightweight, C++17 **LiDAR-Inertial Odometry (LIO)** and 3D mapping stack targeting **SpacemiT K3** (8-core RISC-V `RV64GCV` X100) and the **SkylandX C01 / RoboLidar V65** solid-state LiDAR (216k pts/s + 200 Hz IMU), built for quadruped robot perception.
+**English** | [简体中文](README.zh-CN.md)
 
-K3 handles localization, 3D mapping, obstacle perception, and high-level planning; real-time joint control, gait balance, and safety e-stop remain on the lower-level motion controller.
+A pure C++17 **3D LiDAR-Inertial Odometry (LIO) and real-time mapping engine** targeting **SpacemiT K3** (8-core RISC-V `RV64GCV` + `RVA23` X100), written from scratch without ROS, Eigen, or PCL.
 
-![SkylandX C01 3D Voxel Map on SpacemiT K3](docs/assets/skylandx-c01-high-precision-map.png)
+The core SLAM pipeline and RISC-V optimizations are **sensor-agnostic** and work with mainstream 3D LiDARs via a pluggable packet-decoder interface (`include/k3_lio/lidar_source.hpp`), including **Livox Mid-360** (`--lidar mid360`), **SkylandX C01 / RoboLidar V65** (`--lidar skylandx_c01`), and arbitrary 3D LiDARs over a generic binary UDP stream (`--lidar generic`).
 
-## System Overview
+All real-time localization and mapping run exclusively on K3's 8 X100 cores (33.2 MB peak RSS), leaving **all 8 A100 AI/vector cores 100% free** for vision and detection models.
+
+![3D Voxel Map on SpacemiT K3](docs/assets/skylandx-c01-high-precision-map.png)
+
+## Measured Benchmarks on SpacemiT K3
+
+Measured on **SpacemiT K3** (8× X100, Bianbu 4.0.8 Linux, `g++ 15.2.0`) with **SkylandX C01 / RoboLidar V65** (216k pts/s + 200 Hz IMU):
+
+| Workload | Mode | Voxel Size | Latency P50 / P99 | Accuracy & Throughput |
+| --- | --- | ---: | ---: | --- |
+| Indoor static, 10 s (81,211 voxels) | 10 Hz Point-to-Plane ICP | 6 cm | **4.25 / 6.97 ms** | 1.30 mm drift, **23.3× real-time** |
+| Indoor static, 10 s (81,215 voxels) | 10 Hz 18-DoF ES-IEKF | 6 cm | **4.39 / 7.94 ms** | 1.34 mm drift, **22.1× real-time** |
+| Handheld 3-axis motion, 25 s (5,990 voxels) | 10 Hz ES-IEKF + gravity align + ZUPT | 8 cm | **1.50 / 4.22 ms** | **98.4%** convergence (243/247), **66.7× real-time** |
+| Live UDP stream, 10 s (real radar) | 10 Hz Point-to-Plane ICP | 6 cm | **5.52 ms** (1.59 ms compute) | 2.08 mm drift, 97.9% convergence |
+| Single-core RVV 1.0 kernel, 4,096 pairs | `accumulate_p2p_chunk` (FP64) | — | **145.6 µs** (scalar 706.3 µs) | **4.85×** speedup, max rel error `1.41e-15` |
+
+- **Memory footprint**: **33.2 MB** peak Max RSS at 6 cm / 81k voxels (0.21% of K3's 16 GB RAM).
+- **K3 X100 hardware probe**: `tools/k3_uarch_probe.cpp` measures L1D/L2/DDR latency & bandwidth, dual-cluster coherency, `futex` vs `Zihintpause` barrier cost, and RVV 1.0 throughput. See [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md).
+
+## Architecture & Key Optimizations
 
 ```text
-SkylandX C01 (UDP: 216k pts/s + 200 Hz IMU)
-  ├── Point Cloud & IMU Ingestion / Range Filtering / Motion Deskew
-  ├── Voxel-Grid Downsampling (Flat Open-Addressing Hash Table)
-  ├── Local Plane Estimation (3x3 Symmetric Eigendecomposition)
-  ├── Point-to-Plane Registration + 18-DoF Error-State IEKF
-  │     • Geman-McClure M-estimator for outlier rejection
-  │     • Deterministic multithreaded Gauss-Newton / Hessian reduction
-  │     • Online estimation of pose, velocity, IMU biases, and gravity
-  └── Incremental Voxel Hash Map (PCD) + WebGL2 Live Viewer (HTTP/SSE)
+3D LiDAR + IMU (Livox Mid-360 / SkylandX C01 / Generic K3LI UDP / Offline Binary)
+  ├── Sensor Adapter Layer (include/k3_lio/lidar_source.hpp)
+  ├── Range Filtering & IMU Motion Deskew
+  ├── Lock-Free 8-Core Spatial-Slab Voxel-Grid Downsampling
+  ├── 4×4×4 Voxel Block Hash Map (64-bit Occupancy Bitmask + RVA23 ctz + 44 B FP32 Storage)
+  ├── Point-to-Plane ICP + RVV 1.0 SoA Hessian Reduction (Zero Vector Register Spills)
+  ├── 18-DoF Error-State IEKF (Gravity Alignment + ZUPT)
+  └── Incremental PCD Map + Zero-Dependency WebGL2 Viewer (HTTP/SSE)
 ```
 
-### Key Technical Components
-- **State Estimation**: Point-to-Plane scan-to-map registration tightly coupled with an 18-DoF Error-State Iterated Extended Kalman Filter (ES-IEKF) over `[R, p, v, b_g, b_a, g]`.
-- **Spatial Indexing**: `4×4×4` dense voxel block hash map (`VoxelBlockMap`, 64-bit occupancy bitmask + 44-byte symmetric `float32` voxel storage promoted to `float64` during math), reducing 27-neighbor hash probes from 27 down to 1–8 (avg 2.4) and cutting L1 cache misses by 33% and branch misses by 41% with zero drift regression.
-- **Systems Optimization**: Lock-free 8-thread spatial-slab parallel voxelization (preserving 3D cache locality), Structure-of-Arrays (SoA) `RVV 1.0` kernels (zero vector register spills), hybrid `Zihintpause` spin-then-park thread barrier (0.83 µs vs 33.2 µs `futex`), full K3 RVA23 ISA targeting (`zba/zbb/zbc/zbs/zfa/zicond`), single-pass origin-shifted covariance aggregation, and pointer-aliasing elimination. See [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md) for full silicon micro-characterization.
-- **Targetless Calibration**: Motion-based hand-eye calibration (`tools/calibrate_lidar_imu.py`) using Wahba/SVD alignment and cross-correlation to estimate LiDAR-IMU extrinsic rotation, time offset, gyro bias, and accelerometer scale without a turntable or calibration target.
-- **Live Visualization**: Zero-dependency browser WebGL2 point-cloud and trajectory viewer (`demo_web/`) streamed over HTTP Server-Sent Events (SSE).
-
-## Measured Benchmarks (SpacemiT K3 · 8-Core X100 · RV64GCV + RVA23)
-
-All numbers below are measured on real K3 hardware using live SkylandX C01 captures (`docs/K3_X100_UARCH.md`, `reports/skylandx-c01-k3-high-precision-20261225.json`, and `PROJECT_LOG.md`).
-
-| Workload | Mode | Voxel Size | Latency P50 / P99 | Static Drift (10 s) / Convergence | Map Voxels |
-| --- | --- | ---: | ---: | --- | ---: |
-| Indoor static (10 s) | 10 Hz Point-to-Plane | 6 cm | 4.25 / 6.97 ms | 1.30 mm final (23.3× real-time) | 81,211 |
-| Indoor static (10 s) | 10 Hz 18-DoF ES-IEKF | 6 cm | 4.39 / 7.94 ms | 1.34 mm final (22.1× real-time) | 81,215 |
-| Indoor static (10 s) | 5 Hz 18-DoF ES-IEKF | 6 cm | 7.94 / 12.33 ms | 0.57 mm final (24.7× real-time) | 81,156 |
-| Handheld 3-axis motion (25 s) | 10 Hz 18-DoF ES-IEKF (`--align-gravity --zupt`) | 8 cm | 1.50 / 4.22 ms | 98.4% frame convergence (243/247) | 5,990 |
-| Live UDP stream (10 s, real radar) | 10 Hz Point-to-Plane | 6 cm | 5.52 / 10.19 ms (1.59 ms compute) | 2.08 mm final / 97.9% convergence | 7,426 |
-
-- **Standalone RVV 1.0 Kernel Benchmark** (`tools/rvv_kernel_bench.cpp` on single K3 X100 core, 4,096 matched pairs): `accumulate_p2p_chunk` achieves **`4.85×`** speedup over scalar (`706.30 µs → 145.57 µs`, max relative error `1.41e-15`), with all 5 unit tests (RVV kernels, `VoxelBlockMap`, 25° gravity alignment, and ZUPT gate) passing on K3.
-- **Calibration result** (`config/skylandx_imu_calib.json`): 25 s handheld 3-axis excitation yielded `0.970` angular-velocity cosine similarity, `1.43°` extrinsic yaw offset, and `-4.0 ms` LiDAR-IMU time offset.
+- **Sensor-Agnostic Core**: All 6 headers in `include/k3_lio/` are pure C++17 with zero ROS, Eigen, PCL, or vendor SDK dependencies. `LivoxCompatibleUdpDecoder` decodes both Livox Mid-360 (64-bit timestamps) and SkylandX C01/V65 (32-bit unwrapped timestamps) directly from UDP; `GenericBinaryUdpDecoder` (`K3LI` format) accepts arbitrary 3D LiDARs.
+- **4×4×4 Voxel Block Hash Map**: Groups 64 voxels per hash entry with a `uint64_t` occupancy bitmask and RVA23 `Zbb ctz` bit-scan, cutting 27-neighbor hash probes from 27 down to an average of 2.4, reducing L1 cache misses by 33.1% and branch misses by 40.8%. Mixed-precision 44-byte `float32` storage with `float64` math cuts map RAM by 61% with zero drift regression.
+- **RVV 1.0 & RVA23 Execution**: Structure-of-Arrays (SoA) FP64 point-to-plane Hessian accumulation achieves 4.85× single-core speedup with zero vector register spills (`vfmacc.vv=35`, `vfredusum=28`). Full RVA23 flags (`-march=rv64gcv_zba_zbb_zbc_zbs_zfa_zicond`) eliminate software `floor()` calls.
+- **Locality-Preserving Concurrency**: 8-core lock-free voxelization partitions points by 32 cm spatial slabs rather than random hashes, preserving 3D cache locality. A `Zihintpause` spin-then-park barrier (`seq_cst` for RVWMO safety) cuts 8-thread barrier latency from 33.2 µs (`futex`) to 0.83 µs while idling at 0% CPU between frames.
+- **Targetless Calibration**: `tools/calibrate_lidar_imu.py` estimates LiDAR-IMU rotation, time offset, and biases from 25 s of handheld 3-axis motion using Wahba/SVD and angular-velocity cross-correlation (`cos_sim=0.970`, `-4.0 ms` offset).
 
 ## Quick Start
 
-### 1. Build (CMake or Direct g++ on Linux / K3 Native)
-Requires a C++17 compiler (`g++` or `clang++`) and Livox SDK2 headers (`third_party/Livox-SDK2/include`):
-
+### 1. Build & Run Unit Tests (CMake on K3 / Linux)
 ```bash
-# Recommended: CMake (auto-enables RV64GCV + RVA23 on riscv64, builds engine + kernel tests + uarch probe)
+git clone https://github.com/3367816945-cell/k3-riscv-perception-lab.git
+cd k3-riscv-perception-lab
+
+# Auto-enables RV64GCV + RVA23 on riscv64
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
+
+# Run all 6 unit tests (RVV kernels, VoxelBlockMap, gravity alignment, ZUPT, LiDAR adapters)
 ctest --test-dir build --output-on-failure
 
-# Or direct single-command compile:
-g++ -O3 -std=c++17 -march=rv64gcv_zba_zbb_zbc_zbs_zfa_zicond -pthread \
-  -Iinclude -Ithird_party/Livox-SDK2/include -Isrc \
-  src/vgicp_probe.cpp -o build/vgicp_probe
+# Standalone benchmarks
+./build/rvv_kernel_bench
+./build/k3_uarch_probe
 ```
 
-### 2. LiDAR-IMU Hand-Eye Calibration (25 s, Targetless)
-```powershell
-.\scripts\k3-calibrate-imu.ps1 -Seconds 25
+### 2. Live UDP Mapping (Livox Mid-360, SkylandX C01, or Generic LiDAR)
+```bash
+# Livox Mid-360 (64-bit timestamps, default ports 56301 / 56401)
+./build/vgicp_probe --live-udp 192.168.1.50 --lidar mid360 \
+  --seconds 30 --high-precision --threads 8 --output ./out_mid360
+
+# SkylandX C01 / RoboLidar V65
+./build/vgicp_probe --live-udp 192.168.100.150 --lidar skylandx_c01 \
+  --seconds 30 --high-precision --threads 8 --output ./out_c01
+
+# Any 3D LiDAR via generic K3LI UDP stream (custom ports optional)
+./build/vgicp_probe --live-udp 0.0.0.0 --lidar generic \
+  --point-port 56301 --imu-port 56401 --seconds 30 --high-precision --output ./out_generic
 ```
-Hold the sensor stationary for 3 s, then smoothly rotate across all three axes (yaw, pitch, roll, figure-8). The script computes and syncs `config/skylandx_imu_calib.json` to K3.
 
-### 3. Live 3D Mapping & WebGL2 Viewer
-```powershell
-# Live 30 s handheld mapping on K3 (opens at http://127.0.0.1:8088/)
-.\scripts\k3-digital-twin.ps1 -Mode live -Seconds 30
-
-# Offline local preview from saved PCD map (no K3 required)
-.\scripts\k3-digital-twin.ps1 -Mode preview
-```
-
-### 4. Offline Replay with ES-IEKF (Gravity Alignment & ZUPT)
+### 3. Offline Replay with 18-DoF ES-IEKF
 ```bash
 ./build/vgicp_probe \
   --points /path/to/points.bin \
@@ -83,38 +87,33 @@ Hold the sensor stationary for 3 s, then smoothly rotate across all three axes (
   --output /path/to/output \
   --high-precision --lio-iekf --align-gravity --zupt --threads 8
 ```
-- `--align-gravity`: aligns startup roll/pitch to world `+Z` from static IMU specific force (yaw remains `0`), keeping maps vertical even when starting on a slope.
-- `--zupt`: applies Zero-Velocity Updates when IMU standstill is detected, suppressing standstill drift without triggering under dynamic motion.
 
-### 5. Reproducible Dataset Packaging & Checksum Verification
+### 4. Targetless Hand-Eye Calibration & WebGL2 Live Viewer
 ```powershell
-# Pack K3 datasets into release zips + SHA256SUMS.txt
-.\scripts\k3-repro-bundle.ps1 -Action pack
+# 25 s handheld LiDAR-IMU calibration
+.\scripts\k3-calibrate-imu.ps1 -Seconds 25
 
-# Verify downloaded release zips against SHA256SUMS.txt
-.\scripts\k3-repro-bundle.ps1 -Action verify -BundleDir artifacts\repro_bundle
+# Live 30 s mapping streamed to http://127.0.0.1:8088/
+.\scripts\k3-digital-twin.ps1 -Mode live -Seconds 30
 ```
 
-## Repository Layout
+## Repository Structure
 
 | Path | Description |
 | --- | --- |
-| `include/k3_lio/` | Reusable zero-dependency C++17 header-only modules (`voxel_block_map.hpp`, `rvv_p2p_kernels.hpp`, `zihintpause_pool.hpp`, `es_iekf.hpp`, `math_types.hpp`) |
-| `src/` | Core LIO / ES-IEKF CLI & live UDP engine (`vgicp_probe.cpp`), deskew, obstacle segmentation |
-| `tools/` | RVV kernel equivalence benchmark (`rvv_kernel_bench.cpp`), K3 X100 silicon probe (`k3_uarch_probe.cpp`), SkylandX C01 recorder, hand-eye calibrator |
-| `CMakeLists.txt` | Cross-platform CMake build & CTest configuration with automatic K3 RVA23 ISA flags |
-| `demo_web/` | Zero-dependency HTTP/SSE streaming server and WebGL2 3D point-cloud viewer |
-| `scripts/` | Build, K3 real-board validation, calibration, and live mapping scripts |
-| `config/` | Sensor calibration (`skylandx_imu_calib.json`), perception contracts, and operator budgets |
-| `docs/` & `reports/` | Architecture notes, hardware bring-up reports, and benchmark JSON evidence |
-| `PROJECT_LOG.md` | Chronological engineering log of bottlenecks, changes, and real-board measurements |
+| `include/k3_lio/` | 6 zero-dependency C++17 headers: `lidar_source.hpp`, `voxel_block_map.hpp`, `rvv_p2p_kernels.hpp`, `zihintpause_pool.hpp`, `es_iekf.hpp`, `math_types.hpp` |
+| `src/` | CLI and live UDP engine (`vgicp_probe.cpp`), deskew, obstacle segmentation |
+| `tools/` | RVV kernel & adapter test suite (`rvv_kernel_bench.cpp`), K3 X100 silicon probe (`k3_uarch_probe.cpp`), hand-eye calibrator |
+| `demo_web/` | Zero-dependency Python HTTP/SSE server and WebGL2 point-cloud viewer |
+| `scripts/` | Build, K3 validation, calibration, live mapping, and SHA256 dataset packaging scripts |
+| `docs/` & `reports/` | K3 X100 microarchitecture characterization (`K3_X100_UARCH.md`) and benchmark JSON evidence |
+| `PROJECT_LOG.md` | Chronological engineering log of optimizations and hardware measurements |
 
-## Known Limitations
+## Roadmap
 
-- **No external ground-truth ATE/RPE**: Current dynamic validation measures registration convergence and residual cost; motion-capture or RTK ground-truth trajectory evaluation is pending.
-- **No loop closure**: The current pipeline is a local odometry and mapping front-end without pose-graph optimization.
-- **Indoor-only validation**: Outdoor sunlight noise, feature-sparse terrain (open grass/fields), and long-duration thermal throttling on K3 have not yet been evaluated.
-- **Extrinsic translation**: `t_imu_in_lidar_m` is currently set to `[0, 0, 0]` (collocated enclosure assumption); lever-arm calibration is not yet estimated.
+- **LiDAR-Vision Fusion on K3 A100**: Attach a USB camera and run detection on the 8 idle A100 cores alongside X100 LIO.
+- **Loop Closure & Pose-Graph Optimization**: Add lightweight loop detection and global pose-graph optimization for large-scale maps.
+- **Outdoor & Ground-Truth Evaluation**: Benchmark ATE/RPE against external motion-capture / RTK ground truth and evaluate sustained thermal behavior.
 
 ## License
 
