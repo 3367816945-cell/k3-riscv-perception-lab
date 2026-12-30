@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "k3_lio/es_iekf.hpp"
 #include "k3_lio/math_types.hpp"
 #include "k3_lio/rvv_p2p_kernels.hpp"
 #include "k3_lio/voxel_block_map.hpp"
@@ -199,6 +200,57 @@ bool test_voxel_block_map() {
   return ok;
 }
 
+bool test_gravity_alignment_and_zupt() {
+  // 1. Gravity alignment: simulate robot parked on a tilted slope (roll=15 deg, pitch=-20 deg)
+  const Quaternion true_tilt = normalized(multiply(
+      rotation_from_vector({15.0 * kPi / 180.0, 0.0, 0.0}),
+      rotation_from_vector({0.0, -20.0 * kPi / 180.0, 0.0})));
+  // Body-frame accelerometer measures specific force f_body = R_wb^T * (0, 0, +1g)
+  const Vec3 a_body_g = rotate(conjugate(true_tilt), {0.0, 0.0, 1.0});
+  std::vector<ImuSample> static_imu;
+  for (int i = 0; i < 120; ++i) {
+    static_imu.push_back(
+        {static_cast<std::uint64_t>(i) * 5000000ULL, {0.002, -0.003, 0.001},
+         a_body_g});
+  }
+  LioIekf iekf;
+  iekf.initialize(static_imu, 0.5, 9.80665, /*align_gravity=*/true,
+                  /*enable_zupt=*/true);
+  const Pose p0 = iekf.initial_pose();
+  const Vec3 aligned_up = rotate(p0.rotation, a_body_g);
+  const double up_err = norm(subtract(aligned_up, {0.0, 0.0, 1.0}));
+  const double g_err = norm(subtract(iekf.gravity(), {0.0, 0.0, -9.80665}));
+  const bool grav_ok = (up_err < 1.0e-12) && (g_err < 1.0e-12);
+
+  // 2. ZUPT standstill suppression: inject 0.30 m/s velocity perturbation during standstill
+  iekf.set_velocity_for_test({0.30, -0.20, 0.15});
+  for (int f = 0; f < 5; ++f) {
+    iekf.propagate(static_cast<std::uint64_t>(f * 100000000ULL),
+                   static_cast<std::uint64_t>((f + 1) * 100000000ULL),
+                   static_imu);
+  }
+  const double v_after_zupt = norm(iekf.velocity());
+  const std::size_t static_triggers = iekf.zupt_triggers();
+
+  // 3. ZUPT must NOT trigger under dynamic rotation (1.0 rad/s)
+  std::vector<ImuSample> dyn_imu;
+  for (int i = 0; i < 25; ++i) {
+    dyn_imu.push_back(
+        {600000000ULL + static_cast<std::uint64_t>(i) * 5000000ULL,
+         {0.0, 0.0, 1.0}, a_body_g});
+  }
+  iekf.propagate(600000000ULL, 700000000ULL, dyn_imu);
+  const bool no_false_zupt = (iekf.zupt_triggers() == static_triggers);
+  const bool zupt_ok = (static_triggers == 5U) && (v_after_zupt < 0.05) && no_false_zupt;
+
+  std::printf("[%-4s] ES-IEKF Gravity Alignment (25 deg tilt): up_err=%.2e g_err=%.2e\n",
+              grav_ok ? "PASS" : "FAIL", up_err, g_err);
+  std::printf("[%-4s] ES-IEKF ZUPT standstill/dynamic gate: triggers=%zu/5 v_norm=%.4f m/s false_dyn=%s\n",
+              zupt_ok ? "PASS" : "FAIL", static_triggers, v_after_zupt,
+              no_false_zupt ? "0" : "YES");
+  return grav_ok && zupt_ok;
+}
+
 }  // namespace
 
 int main() {
@@ -207,6 +259,7 @@ int main() {
   all_ok &= test_transform_chunk_soa();
   all_ok &= test_accumulate_p2p_chunk();
   all_ok &= test_voxel_block_map();
+  all_ok &= test_gravity_alignment_and_zupt();
   std::printf("=== RESULT: %s ===\n", all_ok ? "ALL PASSED" : "FAILED");
   return all_ok ? 0 : 1;
 }

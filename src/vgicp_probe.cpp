@@ -281,6 +281,8 @@ struct Arguments {
   bool high_precision{false};
   bool handheld{false};
   bool lio_iekf{false};
+  bool align_gravity{false};
+  bool zupt{false};
   std::filesystem::path calib_path;
   bool constant_velocity{false};
   bool stream_json{false};
@@ -479,6 +481,10 @@ Arguments parse_arguments(int argc, char** argv) {
       if (args.min_range == 0.0) args.min_range = 0.35;
       if (args.max_range == 0.0) args.max_range = 30.0;
       if (args.estimate_gyro_bias_s == 0.0) args.estimate_gyro_bias_s = 0.5;
+    } else if (argument == "--align-gravity") {
+      args.align_gravity = true;
+    } else if (argument == "--zupt") {
+      args.zupt = true;
     } else if (argument == "--calib") {
       args.calib_path = value();
     } else if (argument == "--stream-json") {
@@ -1782,7 +1788,8 @@ class Probe {
       map_.reserve(arguments_.map_leaf <= 0.10 ? 131072U : 16384U);
     }
     if (arguments_.lio_iekf) {
-      iekf_.initialize(imu_samples_, arguments_.estimate_gyro_bias_s, 9.80665);
+      iekf_.initialize(imu_samples_, arguments_.estimate_gyro_bias_s, 9.80665,
+                       arguments_.align_gravity, arguments_.zupt);
     }
   }
 
@@ -1811,6 +1818,10 @@ class Probe {
         frame.points.size() * 16U + source.size() * 40U;
 
     Pose pose{};
+    if (!has_previous_pose_ && arguments_.lio_iekf && iekf_.initialized() &&
+        arguments_.align_gravity) {
+      pose = iekf_.initial_pose();
+    }
     if (has_previous_pose_) {
       pose = previous_pose_;
       if (arguments_.lio_iekf && iekf_.initialized()) {

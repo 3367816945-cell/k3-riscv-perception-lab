@@ -74,14 +74,25 @@ Hold the sensor stationary for 3 s, then smoothly rotate across all three axes (
 .\scripts\k3-digital-twin.ps1 -Mode preview
 ```
 
-### 4. Offline Replay with ES-IEKF
+### 4. Offline Replay with ES-IEKF (Gravity Alignment & ZUPT)
 ```bash
 ./build/vgicp_probe \
   --points /path/to/points.bin \
   --imu /path/to/imu.bin \
   --calib config/skylandx_imu_calib.json \
   --output /path/to/output \
-  --high-precision --lio-iekf --threads 8
+  --high-precision --lio-iekf --align-gravity --zupt --threads 8
+```
+- `--align-gravity`: aligns startup roll/pitch to world `+Z` from static IMU specific force (yaw remains `0`), keeping maps vertical even when starting on a slope.
+- `--zupt`: applies Zero-Velocity Updates when IMU standstill is detected, suppressing standstill drift without triggering under dynamic motion.
+
+### 5. Reproducible Dataset Packaging & Checksum Verification
+```powershell
+# Pack K3 datasets into release zips + SHA256SUMS.txt
+.\scripts\k3-repro-bundle.ps1 -Action pack
+
+# Verify downloaded release zips against SHA256SUMS.txt
+.\scripts\k3-repro-bundle.ps1 -Action verify -BundleDir artifacts\repro_bundle
 ```
 
 ## Repository Layout

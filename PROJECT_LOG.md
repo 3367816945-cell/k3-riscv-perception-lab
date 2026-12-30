@@ -232,6 +232,22 @@
   - `VoxelBlockMap` 27 邻域精确性单测（3,885 体素 / 1,174 块，500 次随机查询）：与 `std::unordered_map` 真值 **100% 一致**。
 - **模块化回归验收**：`MOD_HP10` P50 = `4.25 ms`（`1.301 mm`）、`MOD_CALIB` P50 = `1.42 ms`（`290.429 mm`）、默认 VGICP 路径 `LEGACY_COMPAT_EXACT_MATCH`，性能与精度零回退。
 
+---
+
+## Phase 12：开机静止重力对齐（Gravity Alignment）、零速更新（ZUPT）与可复现数据打包校验（2026-12-31 完成）
+
+吸收四足机器人实战与开源社区可复现工程规范，独立实现三项增强能力：
+1. **开机静止重力对齐（`--align-gravity`，[include/k3_lio/es_iekf.hpp](include/k3_lio/es_iekf.hpp)）**：
+   - 在静止初始化窗口内通过最小弧旋转将机体测量比力向量 `u_body` 对齐至世界坐标系 `+Z`（仅修正 Roll/Pitch，保持 Yaw = 0），使斜坡开机时建图墙面严格竖直、地面严格水平。
+2. **零速检测与卡尔曼约束（`--zupt`，[include/k3_lio/es_iekf.hpp](include/k3_lio/es_iekf.hpp)）**：
+   - 在 200 Hz IMU 传播窗口内联合检测去偏角速度与加速度模长偏差，静止时施加 3×3 解析求逆速度观测更新（$z = v = 0$），有效抑制待机积分漂移，动态运动零误触发。
+3. **可复现公开数据包与 `SHA256SUMS.txt` 校验脚本（[scripts/k3-repro-bundle.ps1](scripts/k3-repro-bundle.ps1)）**：
+   - 支持 `-Action pack` 一键从 K3 拉取实采数据集打包并生成 `SHA256SUMS.txt` 供 GitHub Release 发布，支持 `-Action verify` 一键哈希校验。
+4. **单元测试验证（WSL2 `g++` 本地全量通过；K3 当前关机，待下次上电同步复测）**：
+   - `ES-IEKF Gravity Alignment (25 deg tilt)`：`up_err = 1.18e-15`, `g_err = 7.11e-15`（**PASS**）
+   - `ES-IEKF ZUPT standstill/dynamic gate`：`triggers = 5/5`, 0.30 m/s 扰动 5 帧压至 `0.0034 m/s`, 动态旋转误触发 `0`（**PASS**）
+   - 全套 5 项单测与模块化 `vgicp_probe` 编译通过。
+
 
 
 
