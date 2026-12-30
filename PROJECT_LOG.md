@@ -216,6 +216,22 @@
   - **`calib_25s` 动态 IEKF-10Hz（250 帧三轴）**：P50 **`1.44 ms` / P99 `2.47 ms`**（P99 直降 43%！），总耗时 **`364.4 ms`（68.6× 实时）**，收敛率 **`236/247 (95.5%)`（0 误差）**。
 - **兼容性**：默认 VGICP 路径验证 `LEGACY_COMPAT_EXACT_MATCH`，正式二进制已部署至 K3 `/root/k3-skylandx/bin/vgicp_probe`。
 
+---
+
+## Phase 11：开源工程模块化重构（`include/k3_lio/` + `CMakeLists.txt` + 独立 RVV 算子单测，2026-12-30 完成）
+
+- **高内聚、低耦合 Header-Only 拆分**：将 `src/vgicp_probe.cpp`（从 5,021 行瘦身至 3,267 行，减少 1,754 行）的核心组件抽离为 5 个零外部依赖的 C++17 模块（`namespace k3_lio`），可被任意 RISC-V / x86 项目直接 `#include` 复用：
+  - `include/k3_lio/math_types.hpp`（几何原语、Lie 群旋转、无三角函数 3×3 Jacobi）
+  - `include/k3_lio/zihintpause_pool.hpp`（RISC-V `Zihintpause` `0.83 µs` 混合自旋屏障线程池）
+  - `include/k3_lio/voxel_block_map.hpp`（`4×4×4` 稠密体素块哈希 + 64-bit 占用位图 + 44 B 对称存储）
+  - `include/k3_lio/rvv_p2p_kernels.hpp`（SoA + RVV 1.0 零寄存器溢出点面残差 / Geman-McClure / 秩 1 Hessian 归约与批量变换）
+  - `include/k3_lio/es_iekf.hpp`（零 Eigen 依赖 18 维 Error-State IEKF）
+- **新增标准 `CMakeLists.txt` 与独立算子等价测试/微基准（`tools/rvv_kernel_bench.cpp`）**，K3 真机实测结果：
+  - `accumulate_p2p_chunk`（4,096 对已匹配点，单核 X100）：标量 **`699.72 µs`** → RVV 1.0 **`152.37 µs`**（**纯算子加速 `4.59×`**，相对误差 **`1.41e-15`**）
+  - `transform_chunk_soa`（4,096 点）：`max_err = 5.33e-15`（GCC 15 `-O3 -march=rv64gcv` 对 `__restrict__` SoA 标量循环已自动向量化至 `15.18 µs` vs 手写 `e64m2` `17.46 µs`）
+  - `VoxelBlockMap` 27 邻域精确性单测（3,885 体素 / 1,174 块，500 次随机查询）：与 `std::unordered_map` 真值 **100% 一致**。
+- **模块化回归验收**：`MOD_HP10` P50 = `4.25 ms`（`1.301 mm`）、`MOD_CALIB` P50 = `1.42 ms`（`290.429 mm`）、默认 VGICP 路径 `LEGACY_COMPAT_EXACT_MATCH`，性能与精度零回退。
+
 
 
 

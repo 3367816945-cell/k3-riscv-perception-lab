@@ -39,16 +39,23 @@ All numbers below are measured on real K3 hardware using live SkylandX C01 captu
 | Handheld 3-axis motion (25 s) | 10 Hz 18-DoF ES-IEKF | 8 cm | 1.44 / 2.47 ms | 95.5% frame convergence (68.6× real-time) | 6,099 |
 | Live UDP stream (10 s, real radar) | 10 Hz Point-to-Plane | 6 cm | 5.52 / 10.19 ms (1.59 ms compute) | 2.08 mm final / 97.9% convergence | 7,426 |
 
+- **Standalone RVV 1.0 Kernel Benchmark** (`tools/rvv_kernel_bench.cpp` on single K3 X100 core, 4,096 matched pairs): `accumulate_p2p_chunk` achieves **`4.59×`** speedup over scalar (`699.72 µs → 152.37 µs`, max relative error `1.41e-15`).
 - **Calibration result** (`config/skylandx_imu_calib.json`): 25 s handheld 3-axis excitation yielded `0.970` angular-velocity cosine similarity, `1.43°` extrinsic yaw offset, and `-4.0 ms` LiDAR-IMU time offset.
 
 ## Quick Start
 
-### 1. Build (Linux / K3 Native)
+### 1. Build (CMake or Direct g++ on Linux / K3 Native)
 Requires a C++17 compiler (`g++` or `clang++`) and Livox SDK2 headers (`third_party/Livox-SDK2/include`):
 
 ```bash
+# Recommended: CMake (auto-enables RV64GCV + RVA23 on riscv64, builds engine + kernel tests + uarch probe)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+
+# Or direct single-command compile:
 g++ -O3 -std=c++17 -march=rv64gcv_zba_zbb_zbc_zbs_zfa_zicond -pthread \
-  -Ithird_party/Livox-SDK2/include -Isrc \
+  -Iinclude -Ithird_party/Livox-SDK2/include -Isrc \
   src/vgicp_probe.cpp -o build/vgicp_probe
 ```
 
@@ -81,8 +88,10 @@ Hold the sensor stationary for 3 s, then smoothly rotate across all three axes (
 
 | Path | Description |
 | --- | --- |
-| `src/` | Core C++17 LIO / ES-IEKF engine (`vgicp_probe.cpp`), deskew, obstacle segmentation, and platform probes |
-| `tools/` | SkylandX C01 UDP parser/recorder, LiDAR-IMU hand-eye calibrator, PCD renderer, RVV/HMP probes |
+| `include/k3_lio/` | Reusable zero-dependency C++17 header-only modules (`voxel_block_map.hpp`, `rvv_p2p_kernels.hpp`, `zihintpause_pool.hpp`, `es_iekf.hpp`, `math_types.hpp`) |
+| `src/` | Core LIO / ES-IEKF CLI & live UDP engine (`vgicp_probe.cpp`), deskew, obstacle segmentation |
+| `tools/` | RVV kernel equivalence benchmark (`rvv_kernel_bench.cpp`), K3 X100 silicon probe (`k3_uarch_probe.cpp`), SkylandX C01 recorder, hand-eye calibrator |
+| `CMakeLists.txt` | Cross-platform CMake build & CTest configuration with automatic K3 RVA23 ISA flags |
 | `demo_web/` | Zero-dependency HTTP/SSE streaming server and WebGL2 3D point-cloud viewer |
 | `scripts/` | Build, K3 real-board validation, calibration, and live mapping scripts |
 | `config/` | Sensor calibration (`skylandx_imu_calib.json`), perception contracts, and operator budgets |
