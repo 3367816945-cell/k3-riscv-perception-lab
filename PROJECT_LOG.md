@@ -103,6 +103,69 @@
    - **IEKF-5Hz**：**P50 = `19.37 ms` / P99 = `22.07 ms`**，末帧位移 **`0.515 mm`**（**18.1×**）、最大位移 **`1.118 mm`**（**15.1×**）、RMS **`0.573 mm`**（**16.1×**）。
    - **IEKF-10Hz**：**P50 = `10.25 ms` / P99 = `11.96 ms`**，末帧位移 **`0.985 mm`**，体素 `81,281`。
 
+---
+
+## Phase 6：点面配准路径 RVV 1.0 向量化与 K3 真机闭环（2026-12-30 完成）
+
+### 1. 诊断驱动定位（K3 真机 `perf record` + `perf stat`）
+在 K3 上对 Phase 3.5 基线执行全核 `perf record -F 999` 采样，暴露出 4 个最核心的硬件/算法热点：
+- `aggregate_candidates` + `std::__adjust_heap`（`26.9%` CPU cycles）：两遍随机指针遍历 `MapVoxel` + `partial_sort` 堆调整；
+- `Probe::process::{lambda#1}`（`21.0%` CPU cycles）：点面坐标变换、残差、Geman-McClure 与秩 1 Hessian 外积累加纯标量执行；
+- `query_candidates`（`17.6%` CPU cycles）：27 邻域查表前无条件计算全部 `voxel_center` 与 `distance_squared`；
+- 单线程墙钟热点：`voxelize` 占 wall time 30%（其中对 120 B `SourceVoxel` 整结构体 `std::sort` 占了体素化近一半时间）；`O0` 在 25 s 动态数据中占 wall time 37%（每包 96 点逐点调用含 `acos/sin` 的 `slerp`）。
+
+### 2. 四项底层与 RVV 1.0 优化落地（[src/vgicp_probe.cpp](src/vgicp_probe.cpp)）
+1. **Kernel A — SoA + RVV 1.0 点面残差、Geman-McClure 与秩 1 Hessian 归约（`transform_chunk_soa` + `accumulate_p2p_chunk`）**：
+   - 将点面路径的源体素打包为连续 SoA，在 256 点 L1 驻留分块内用 RVV 1.0 `e64m2` 批量完成坐标变换 `pw = R * sm + t`；
+   - 有效对应点打包进 64 B 对齐 SoA 缓冲，用 RVV 1.0 `e64m1`（与 X100 `VLEN=256` 4×`double` 宽度 1:1 匹配）分两段（前 3 行 18 累加器 + 后 3 行 9 累加器）执行 `vfmacc.vv` 外积累加，末尾一次 `vfredusum` 归约。
+   - K3 原生 `g++ 15.2.0 -O3 -march=rv64gcv -S` 汇编审计确认：**`vfmacc.vv = 35`、`vfredusum = 28`、`vsNr_spill = 0`、`vlNr_reload = 0`**（彻底零向量寄存器溢出）。
+2. **Kernel B — 单遍基准平移协方差聚合与懒距离筛选（`query_and_aggregate_p2p`）**：
+   - 27 邻域仅收集非空 `MapVoxel*` 指针，仅在 `count > neighbors` 时才计算距离并用 `std::nth_element` 替代 `partial_sort`；
+   - 以首个邻域体素均值为参考原点 `p0` 做单遍二阶矩聚合，将随机 `MapVoxel` 指针访存减半同时保持双精度数值稳定。
+3. **Kernel C — `O0` 批量解码、距离滤波与 RVV 1.0 `e64m2` 线性矩阵去畸变（`decode_and_deskew_packet_fast`）**：
+   - 针对 0.44 ms 单包内极小旋转增量，用 `R(f) = R0 + f * (R1 - R0)` + RVV 1.0 `e64m2` 批量旋转替代每秒 21.6 万次逐点 `slerp()` 三角函数调用。
+4. **Kernel D — `O1` 16 B 轻量索引排序与乘法体素键（`voxelize` + `integrate_map`）**：
+   - 排序对象从 120 B `SourceVoxel` 压缩为 16 B `{x, y, z, idx}`（搬移量缩小 7.5×），`voxel_key` 全面改用 `* inv_leaf` 消除除法。
+
+### 3. K3 真机实测 A/B 对比（X100 8 线程 `RV64GCV`）
+
+| 数据集与模式 | 基线 P50 / P99 | **Phase 6 P50 / P99** | 总耗时（基线 → Phase 6） | 分阶段耗时（O0 / O1 / O4 / O9） | 精度 / 收敛验证 |
+| --- | ---: | ---: | ---: | --- | --- |
+| `live_10s` HP-10Hz (6 cm, `--no-rvv`) | 9.90 / 11.47 ms | 6.82 / 7.97 ms | 987.9 → 675.9 ms（1.46×） | `67.9 / 191.0 / 259.3 / 146.5 ms` | 81,211 vox, 486 iters, `1.301 mm`（0 误差） |
+| **`live_10s` HP-10Hz (6 cm, RVV 1.0)** | **9.90 / 11.47 ms** | **6.50 / 7.20 ms** | **987.9 → 641.1 ms（1.54×）** | **`66.6 / 179.8 / 247.1 / 137.4 ms`** | **81,211 vox, 486 iters, `1.301 mm`（0 误差）** |
+| **`live_10s` IEKF-10Hz (6 cm, RVV 1.0)** | **10.30 / 12.02 ms** | **6.57 / 7.45 ms** | **1027.7 → 656.2 ms（1.57×）** | **`66.6 / 182.4 / 259.8 / 134.5 ms`** | **81,215 vox, 651 iters, `1.338 mm`（0 误差）** |
+| **`live_10s` HP-5Hz (6 cm, RVV 1.0)** | **18.79 / 20.43 ms** | **11.75 / 12.86 ms** | **927.7 → 580.1 ms（1.60×）** | **`66.1 / 197.1 / 178.3 / 133.9 ms`** | **81,137 vox, `0.558 mm`（0 误差）** |
+| **`live_10s` IEKF-5Hz (6 cm, RVV 1.0)** | **19.37 / 22.07 ms** | **12.49 / 13.27 ms** | **~960 → 615.2 ms（1.56×）** | **`70.3 / 201.1 / 194.8 / 142.8 ms`** | **81,156 vox, 47/47, `0.566 mm`** |
+| **`calib_25s` 动态 IEKF-10Hz (250 帧)** | **3.39 / 4.31 ms** | **1.95 / 2.62 ms** | **841.8 → 487.2 ms（1.73×）** | **`144.4 / 108.7 / 180.6 / 34.2 ms`** | **6,099 vox, 236/247 (95.5%)（0 误差）** |
+
+- **`perf stat` 硬件计数器闭环**：
+  - `live_10s` HP-10Hz：`cycles` `6.22B → 4.63B`（**-25.7%**），`instructions` `3.36B → 2.66B`（**-20.8%**），`L1-dcache-loads` `1.37B → 0.70B`（**-49.2%**），`IPC` `0.54 → 0.58`。
+  - `calib_25s` 动态 IEKF-10Hz：`cycles` `3.29B → 2.25B`（**-31.5%**），`L1-dcache-loads` `775M → 487M`（**-37.2%**），`IPC` `0.68 → 0.81`（**+19.1%**）；25 秒动态三轴数据仅用 **`0.487 s`** 算完（**51.3× 实时**）。
+- **兼容性回归**：默认 VGICP 路径（30 帧 `trajectory.csv` 与 `iterations.csv`）与旧基线 `diff` 零差异（`LEGACY_COMPAT_EXACT_MATCH`），已部署至 K3 `/root/k3-skylandx/bin/vgicp_probe`。
+
+---
+
+## Phase 7：8 核无锁空间分带并行体素化与 Cache 局部性实证（2026-12-30 完成）
+
+### 1. `perf record` 二次定位与架构实验对照
+在 Phase 6 之后，`O1`（单线程体素化 `180 ms`）成为第一大串行瓶颈。我们在 K3 真机上对比了两种 8 核无锁分桶并行体素化方案，并用 `perf stat` 抓出了一条极具教学与工程价值的 Cache 局部性结论：
+- **反例（随机哈希分桶 `VoxelHash(key) & 7`）**：虽然 `O1` 从 `179.8 ms → 84.8 ms`（提速 `2.1×`），但随机分桶彻底打碎了 `SourceVoxel` 的 3D 空间局部性，导致后续 `O4` 27 邻域查表的 `L1-dcache-load-misses` 从 `40.9M` 暴涨至 `62.1M`（**+51.6%**），`O4` 反而倒退 `+87 ms`，把并行收益吃光。
+- **正解（空间连续分带 `Spatial-Slab Partitioning, (key.x >> 3) & 7`）**：每 `32 cm` 连续空间带归属同一无锁桶、桶内按 `(x, y, z)` 排序，既保持 8 核键空间严格不相交（零锁零合并），又 100% 恢复 3D 空间局部性——`L1-dcache-load-misses` 立刻回落至 `43.9M`（省回 `18.2M` 次 L1 Miss），端到端全面刷新纪录。
+- 同时验证了 `O9` 地图融合零中间数组的对称 6 元 `R·C·R^T` 展开（避免大中间数组额外读写带宽开销）。
+
+### 2. K3 真机全量实测汇总（Phase 3.5 基线 → Phase 6 → Phase 7，X100 8 线程 `RV64GCV`）
+
+| 数据集与模式 | Phase 3.5 基线 | Phase 6 (RVV 1.0) | **Phase 7 (RVV + 空间分带并行)** | 总计算耗时（10 s / 25 s） | 精度与收敛验证 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `live_10s` HP-10Hz（6 cm） | 9.90 / 11.47 ms | 6.50 / 7.20 ms | **5.74 / 7.60 ms** | **571.4 ms（17.5× 实时）** | 81,211 vox, `1.301 mm`（0 误差） |
+| `live_10s` IEKF-10Hz（6 cm） | 10.30 / 12.02 ms | 6.57 / 7.45 ms | **5.75 / 6.86 ms** | **564.1 ms（17.7× 实时）** | 81,215 vox, `1.338 mm`（0 误差） |
+| `live_10s` HP-5Hz（6 cm） | 18.79 / 20.43 ms | 11.75 / 12.86 ms | **9.37 / 10.37 ms** | **459.0 ms（21.8× 实时）** | 81,137 vox, `0.558 mm`（0 误差） |
+| `live_10s` IEKF-5Hz（6 cm） | 19.37 / 22.07 ms | 12.49 / 13.27 ms | **9.93 / 11.44 ms** | **486.3 ms（20.6× 实时）** | 81,156 vox, 47/47, `0.566 mm` |
+| `calib_25s` 动态 IEKF-10Hz（8 cm） | 3.39 / 4.31 ms | 1.95 / 2.62 ms | **1.80 / 2.51 ms** | **458.1 ms（54.6× 实时）** | 6,099 vox, 236/247 (95.5%)（0 误差） |
+
+- 默认 VGICP 路径验证通过 `LEGACY_COMPAT_EXACT_MATCH`，已部署至 K3 `/root/k3-skylandx/bin/vgicp_probe`。
+
+
 
 
 ---

@@ -140,6 +140,9 @@ struct MapVoxel {
 
 class VoxelMap {
  public:
+  static constexpr std::uint32_t kNotFound =
+      std::numeric_limits<std::uint32_t>::max();
+
   bool empty() const { return values_.empty(); }
   std::size_t size() const { return values_.size(); }
 
@@ -151,29 +154,43 @@ class VoxelMap {
     if (cap > slots_.size()) rehash(cap);
   }
 
-  const MapVoxel* find(const VoxelKey& key) const {
-    if (slots_.empty()) return nullptr;
+  std::uint32_t find_index(const VoxelKey& key) const {
+    if (slots_.empty()) return kNotFound;
     const std::size_t mask = slots_.size() - 1U;
     std::size_t index = VoxelHash{}(key) & mask;
     while (slots_[index].value_index != kEmpty) {
-      if (slots_[index].key == key) return &values_[slots_[index].value_index];
+      if (slots_[index].key == key) return slots_[index].value_index;
       index = (index + 1U) & mask;
     }
-    return nullptr;
+    return kNotFound;
+  }
+
+  const MapVoxel& value_at(std::uint32_t idx) const { return values_[idx]; }
+  MapVoxel& value_at(std::uint32_t idx) { return values_[idx]; }
+
+  const MapVoxel* find(const VoxelKey& key) const {
+    const std::uint32_t idx = find_index(key);
+    return idx != kNotFound ? &values_[idx] : nullptr;
   }
 
   MapVoxel* find(const VoxelKey& key) {
-    return const_cast<MapVoxel*>(
-        static_cast<const VoxelMap&>(*this).find(key));
+    const std::uint32_t idx = find_index(key);
+    return idx != kNotFound ? &values_[idx] : nullptr;
   }
 
-  void insert(const VoxelKey& key, const MapVoxel& value) {
+  std::uint32_t insert_returning_index(const VoxelKey& key,
+                                       const MapVoxel& value) {
     if (slots_.empty() || (values_.size() + 1U) * 2U > slots_.size()) {
       rehash(slots_.empty() ? 64U : slots_.size() * 2U);
     }
     const std::uint32_t value_index = static_cast<std::uint32_t>(values_.size());
     values_.push_back(value);
     insert_slot(slots_, key, value_index);
+    return value_index;
+  }
+
+  void insert(const VoxelKey& key, const MapVoxel& value) {
+    insert_returning_index(key, value);
   }
 
   template <typename Function>
@@ -1406,55 +1423,203 @@ std::vector<SourceVoxel> voxelize(const Frame& frame, double leaf,
   }
 #endif
 
+  const double inv_leaf = 1.0 / leaf;
   for (; point_index < frame.points.size(); ++point_index) {
     const auto& point = frame.points[point_index];
-    auto& accumulator = accumulators[voxel_key(point.position, leaf)];
-    accumulator.sum = add(accumulator.sum, point.position);
-    accumulator.second.value[0][0] += point.position.x * point.position.x;
-    accumulator.second.value[0][1] += point.position.x * point.position.y;
-    accumulator.second.value[0][2] += point.position.x * point.position.z;
-    accumulator.second.value[1][1] += point.position.y * point.position.y;
-    accumulator.second.value[1][2] += point.position.y * point.position.z;
-    accumulator.second.value[2][2] += point.position.z * point.position.z;
+    const double x = point.position.x;
+    const double y = point.position.y;
+    const double z = point.position.z;
+    const VoxelKey key{static_cast<std::int32_t>(std::floor(x * inv_leaf)),
+                       static_cast<std::int32_t>(std::floor(y * inv_leaf)),
+                       static_cast<std::int32_t>(std::floor(z * inv_leaf))};
+    auto& accumulator = accumulators[key];
+    accumulator.sum.x += x;
+    accumulator.sum.y += y;
+    accumulator.sum.z += z;
+    accumulator.second.value[0][0] += x * x;
+    accumulator.second.value[0][1] += x * y;
+    accumulator.second.value[0][2] += x * z;
+    accumulator.second.value[1][1] += y * y;
+    accumulator.second.value[1][2] += y * z;
+    accumulator.second.value[2][2] += z * z;
     accumulator.intensity_sum += point.intensity;
     ++accumulator.count;
   }
 
-  std::vector<SourceVoxel> voxels;
-  voxels.reserve(accumulators.size());
+  struct KeyIdx {
+    std::int32_t x;
+    std::int32_t y;
+    std::int32_t z;
+    std::uint32_t idx;
+  };
+  std::vector<KeyIdx> order;
+  order.reserve(accumulators.size());
   for (std::size_t idx = 0; idx < accumulators.size(); ++idx) {
+    if (accumulators.value_at(idx).count < min_voxel_points) continue;
     const auto& key = accumulators.key_at(idx);
-    const auto& acc = accumulators.value_at(idx);
-    if (acc.count < min_voxel_points) continue;
-    const double inverse_count = 1.0 / acc.count;
-    const Vec3 mean = scale(acc.sum, inverse_count);
+    order.push_back({key.x, key.y, key.z, static_cast<std::uint32_t>(idx)});
+  }
+  std::sort(order.begin(), order.end(),
+            [](const KeyIdx& left, const KeyIdx& right) {
+              if (left.x != right.x) return left.x < right.x;
+              if (left.y != right.y) return left.y < right.y;
+              return left.z < right.z;
+            });
+
+  std::vector<SourceVoxel> voxels;
+  voxels.reserve(order.size());
+  for (const auto& item : order) {
+    const VoxelKey key{item.x, item.y, item.z};
+    const auto& acc = accumulators.value_at(item.idx);
+    const double inverse_count = 1.0 / static_cast<double>(acc.count);
+    const double mx = acc.sum.x * inverse_count;
+    const double my = acc.sum.y * inverse_count;
+    const double mz = acc.sum.z * inverse_count;
     Mat3 covariance{};
     covariance.value[0][0] =
-        acc.second.value[0][0] * inverse_count - mean.x * mean.x;
+        acc.second.value[0][0] * inverse_count - mx * mx + cov_regularization;
     covariance.value[0][1] =
-        acc.second.value[0][1] * inverse_count - mean.x * mean.y;
+        acc.second.value[0][1] * inverse_count - mx * my;
     covariance.value[0][2] =
-        acc.second.value[0][2] * inverse_count - mean.x * mean.z;
+        acc.second.value[0][2] * inverse_count - mx * mz;
     covariance.value[1][1] =
-        acc.second.value[1][1] * inverse_count - mean.y * mean.y;
+        acc.second.value[1][1] * inverse_count - my * my + cov_regularization;
     covariance.value[1][2] =
-        acc.second.value[1][2] * inverse_count - mean.y * mean.z;
+        acc.second.value[1][2] * inverse_count - my * mz;
     covariance.value[2][2] =
-        acc.second.value[2][2] * inverse_count - mean.z * mean.z;
+        acc.second.value[2][2] * inverse_count - mz * mz + cov_regularization;
     covariance.value[1][0] = covariance.value[0][1];
     covariance.value[2][0] = covariance.value[0][2];
     covariance.value[2][1] = covariance.value[1][2];
     voxels.push_back(
-        {key, mean, regularize(covariance, cov_regularization),
+        {key, {mx, my, mz}, covariance,
          acc.intensity_sum * inverse_count,
          static_cast<double>(acc.count)});
   }
-  std::sort(voxels.begin(), voxels.end(),
-            [](const SourceVoxel& left, const SourceVoxel& right) {
-              if (left.key.x != right.key.x) return left.key.x < right.key.x;
-              if (left.key.y != right.key.y) return left.key.y < right.key.y;
-              return left.key.z < right.key.z;
-            });
+  return voxels;
+}
+
+struct ParallelVoxelScratch {
+  static constexpr std::size_t kBuckets = 8U;
+  struct BinnedPoint {
+    VoxelKey key;
+    std::uint32_t point_idx;
+  };
+  std::array<std::array<std::vector<BinnedPoint>, kBuckets>, kBuckets> bins;
+  std::array<FlatAccumulatorMap, kBuckets> maps;
+  std::array<std::vector<SourceVoxel>, kBuckets> bucket_voxels;
+};
+
+std::vector<SourceVoxel> voxelize_parallel(
+    const Frame& frame, double leaf, WorkerPool& pool,
+    std::uint32_t min_voxel_points, double cov_regularization,
+    ParallelVoxelScratch& scratch) {
+  constexpr std::size_t kB = ParallelVoxelScratch::kBuckets;
+  const std::size_t n_pts = frame.points.size();
+  if (n_pts == 0U) return {};
+  const double inv_leaf = 1.0 / leaf;
+  const std::size_t per_worker = (n_pts + kB - 1U) / kB;
+
+  // Stage 1: parallel key computation & hash-partitioning into disjoint buckets
+  pool.run(kB, [&](std::size_t t) {
+    auto& my_bins = scratch.bins[t];
+    for (std::size_t b = 0; b < kB; ++b) {
+      my_bins[b].clear();
+      my_bins[b].reserve(per_worker / kB + 32U);
+    }
+    const std::size_t begin = t * per_worker;
+    const std::size_t end = std::min(n_pts, begin + per_worker);
+    for (std::size_t idx = begin; idx < end; ++idx) {
+      const Vec3& p = frame.points[idx].position;
+      const VoxelKey key{static_cast<std::int32_t>(std::floor(p.x * inv_leaf)),
+                         static_cast<std::int32_t>(std::floor(p.y * inv_leaf)),
+                         static_cast<std::int32_t>(std::floor(p.z * inv_leaf))};
+      // Spatial-slab partitioning preserves 3D spatial locality for O4/O9 cache reuse
+      // while keeping bucket key spaces strictly disjoint (lock-free).
+      const std::size_t b =
+          static_cast<std::size_t>((key.x >> 3) & static_cast<std::int32_t>(kB - 1U));
+      my_bins[b].push_back({key, static_cast<std::uint32_t>(idx)});
+    }
+  }, 1U);
+
+  // Stage 2: lock-free per-bucket accumulation, lightweight sort & SourceVoxel build
+  struct KeyIdx {
+    std::int32_t x, y, z;
+    std::uint32_t idx;
+  };
+  pool.run(kB, [&](std::size_t b) {
+    std::size_t total_in_bucket = 0;
+    for (std::size_t t = 0; t < kB; ++t) {
+      total_in_bucket += scratch.bins[t][b].size();
+    }
+    auto& acc_map = scratch.maps[b];
+    acc_map.reset(total_in_bucket / 2U + 16U);
+    for (std::size_t t = 0; t < kB; ++t) {
+      for (const auto& bp : scratch.bins[t][b]) {
+        const auto& pt = frame.points[bp.point_idx];
+        const double x = pt.position.x;
+        const double y = pt.position.y;
+        const double z = pt.position.z;
+        auto& acc = acc_map[bp.key];
+        acc.sum.x += x;
+        acc.sum.y += y;
+        acc.sum.z += z;
+        acc.second.value[0][0] += x * x;
+        acc.second.value[0][1] += x * y;
+        acc.second.value[0][2] += x * z;
+        acc.second.value[1][1] += y * y;
+        acc.second.value[1][2] += y * z;
+        acc.second.value[2][2] += z * z;
+        acc.intensity_sum += pt.intensity;
+        ++acc.count;
+      }
+    }
+    std::vector<KeyIdx> order;
+    order.reserve(acc_map.size());
+    for (std::size_t idx = 0; idx < acc_map.size(); ++idx) {
+      if (acc_map.value_at(idx).count < min_voxel_points) continue;
+      const auto& key = acc_map.key_at(idx);
+      order.push_back({key.x, key.y, key.z, static_cast<std::uint32_t>(idx)});
+    }
+    std::sort(order.begin(), order.end(),
+              [](const KeyIdx& left, const KeyIdx& right) {
+                if (left.x != right.x) return left.x < right.x;
+                if (left.y != right.y) return left.y < right.y;
+                return left.z < right.z;
+              });
+    auto& out = scratch.bucket_voxels[b];
+    out.clear();
+    out.reserve(order.size());
+    for (const auto& item : order) {
+      const VoxelKey key{item.x, item.y, item.z};
+      const auto& acc = acc_map.value_at(item.idx);
+      const double inv_c = 1.0 / static_cast<double>(acc.count);
+      const double mx = acc.sum.x * inv_c;
+      const double my = acc.sum.y * inv_c;
+      const double mz = acc.sum.z * inv_c;
+      Mat3 cov{};
+      cov.value[0][0] = acc.second.value[0][0] * inv_c - mx * mx + cov_regularization;
+      cov.value[0][1] = acc.second.value[0][1] * inv_c - mx * my;
+      cov.value[0][2] = acc.second.value[0][2] * inv_c - mx * mz;
+      cov.value[1][1] = acc.second.value[1][1] * inv_c - my * my + cov_regularization;
+      cov.value[1][2] = acc.second.value[1][2] * inv_c - my * mz;
+      cov.value[2][2] = acc.second.value[2][2] * inv_c - mz * mz + cov_regularization;
+      cov.value[1][0] = cov.value[0][1];
+      cov.value[2][0] = cov.value[0][2];
+      cov.value[2][1] = cov.value[1][2];
+      out.push_back({key, {mx, my, mz}, cov, acc.intensity_sum * inv_c,
+                     static_cast<double>(acc.count)});
+    }
+  }, 1U);
+
+  std::size_t total_voxels = 0;
+  for (std::size_t b = 0; b < kB; ++b) total_voxels += scratch.bucket_voxels[b].size();
+  std::vector<SourceVoxel> voxels;
+  voxels.reserve(total_voxels);
+  for (std::size_t b = 0; b < kB; ++b) {
+    voxels.insert(voxels.end(), scratch.bucket_voxels[b].begin(),
+                  scratch.bucket_voxels[b].end());
+  }
   return voxels;
 }
 
@@ -1549,6 +1714,442 @@ TargetAggregate aggregate_candidates(const CandidateSet& candidates,
   return {true, {mx, my, mz}, covariance,
           static_cast<std::uint32_t>(candidates.count),
           static_cast<std::uint32_t>(selected)};
+}
+
+inline VoxelKey voxel_key_inv(const Vec3& point, double inv_leaf) {
+  return {static_cast<std::int32_t>(std::floor(point.x * inv_leaf)),
+          static_cast<std::int32_t>(std::floor(point.y * inv_leaf)),
+          static_cast<std::int32_t>(std::floor(point.z * inv_leaf))};
+}
+
+TargetAggregate query_and_aggregate_p2p(const VoxelMap& map,
+                                        const Vec3& world_source,
+                                        double leaf, double inv_leaf,
+                                        int neighbors,
+                                        double cov_regularization = 1.0e-5) {
+  const VoxelKey base = voxel_key_inv(world_source, inv_leaf);
+  const MapVoxel* ptrs[27];
+  VoxelKey keys[27];
+  std::size_t count = 0;
+  for (int dx = -1; dx <= 1; ++dx) {
+    const std::int32_t kx = base.x + dx;
+    for (int dy = -1; dy <= 1; ++dy) {
+      const std::int32_t ky = base.y + dy;
+      for (int dz = -1; dz <= 1; ++dz) {
+        const VoxelKey key{kx, ky, base.z + dz};
+        const MapVoxel* found = map.find(key);
+        if (found != nullptr) {
+          ptrs[count] = found;
+          keys[count] = key;
+          ++count;
+        }
+      }
+    }
+  }
+  if (count < 3U) {
+    return {{false}, {}, {}, static_cast<std::uint32_t>(count), 0U};
+  }
+  const std::size_t selected =
+      std::min<std::size_t>(static_cast<std::size_t>(neighbors), count);
+  const MapVoxel* chosen_buf[27];
+  const MapVoxel* const* __restrict__ chosen = ptrs;
+  if (count > selected) {
+    struct DistIdx {
+      double dist_sq;
+      const MapVoxel* voxel;
+    };
+    DistIdx items[27];
+    for (std::size_t i = 0; i < count; ++i) {
+      const double cx = (static_cast<double>(keys[i].x) + 0.5) * leaf - world_source.x;
+      const double cy = (static_cast<double>(keys[i].y) + 0.5) * leaf - world_source.y;
+      const double cz = (static_cast<double>(keys[i].z) + 0.5) * leaf - world_source.z;
+      items[i] = {cx * cx + cy * cy + cz * cz, ptrs[i]};
+    }
+    std::nth_element(items, items + selected, items + count,
+                     [](const DistIdx& a, const DistIdx& b) {
+                       return a.dist_sq < b.dist_sq;
+                     });
+    for (std::size_t i = 0; i < selected; ++i) {
+      chosen_buf[i] = items[i].voxel;
+    }
+    chosen = chosen_buf;
+  }
+
+  // One-pass shifted parallel-axis aggregation: halves random MapVoxel reads
+  // while preserving double-precision stability via origin shift p0.
+  const Vec3 p0 = chosen[0]->mean;
+  double total_weight = 0.0;
+  double sx = 0.0, sy = 0.0, sz = 0.0;
+  double m00 = 0.0, m01 = 0.0, m02 = 0.0, m11 = 0.0, m12 = 0.0, m22 = 0.0;
+  for (std::size_t i = 0; i < selected; ++i) {
+    const MapVoxel* __restrict__ v = chosen[i];
+    const double w = v->weight;
+    const double dx = v->mean.x - p0.x;
+    const double dy = v->mean.y - p0.y;
+    const double dz = v->mean.z - p0.z;
+    total_weight += w;
+    sx += w * dx;
+    sy += w * dy;
+    sz += w * dz;
+    const auto& vc = v->covariance.value;
+    m00 += w * (vc[0][0] + dx * dx);
+    m01 += w * (vc[0][1] + dx * dy);
+    m02 += w * (vc[0][2] + dx * dz);
+    m11 += w * (vc[1][1] + dy * dy);
+    m12 += w * (vc[1][2] + dy * dz);
+    m22 += w * (vc[2][2] + dz * dz);
+  }
+  if (total_weight <= 0.0) return {{false}, {}, {}, 0U, 0U};
+  const double inv_w = 1.0 / total_weight;
+  const double dmx = sx * inv_w;
+  const double dmy = sy * inv_w;
+  const double dmz = sz * inv_w;
+  Mat3 covariance{};
+  covariance.value[0][0] = m00 * inv_w - dmx * dmx + cov_regularization;
+  covariance.value[0][1] = m01 * inv_w - dmx * dmy;
+  covariance.value[0][2] = m02 * inv_w - dmx * dmz;
+  covariance.value[1][0] = covariance.value[0][1];
+  covariance.value[1][1] = m11 * inv_w - dmy * dmy + cov_regularization;
+  covariance.value[1][2] = m12 * inv_w - dmy * dmz;
+  covariance.value[2][0] = covariance.value[0][2];
+  covariance.value[2][1] = covariance.value[1][2];
+  covariance.value[2][2] = m22 * inv_w - dmz * dmz + cov_regularization;
+  return {true, {p0.x + dmx, p0.y + dmy, p0.z + dmz}, covariance,
+          static_cast<std::uint32_t>(count),
+          static_cast<std::uint32_t>(selected)};
+}
+
+void transform_chunk_soa(const double* __restrict__ sx,
+                         const double* __restrict__ sy,
+                         const double* __restrict__ sz,
+                         std::size_t n, const Mat3& rot, const Vec3& trans,
+                         bool use_rvv,
+                         double* __restrict__ ox,
+                         double* __restrict__ oy,
+                         double* __restrict__ oz) {
+  const double r00 = rot.value[0][0], r01 = rot.value[0][1], r02 = rot.value[0][2];
+  const double r10 = rot.value[1][0], r11 = rot.value[1][1], r12 = rot.value[1][2];
+  const double r20 = rot.value[2][0], r21 = rot.value[2][1], r22 = rot.value[2][2];
+  const double tx = trans.x, ty = trans.y, tz = trans.z;
+#if defined(__riscv_v)
+  if (use_rvv) {
+    std::size_t i = 0;
+    while (i < n) {
+      const std::size_t vl = __riscv_vsetvl_e64m2(n - i);
+      const vfloat64m2_t vx = __riscv_vle64_v_f64m2(sx + i, vl);
+      const vfloat64m2_t vy = __riscv_vle64_v_f64m2(sy + i, vl);
+      const vfloat64m2_t vz = __riscv_vle64_v_f64m2(sz + i, vl);
+
+      vfloat64m2_t ax = __riscv_vfmv_v_f_f64m2(tx, vl);
+      ax = __riscv_vfmacc_vf_f64m2(ax, r00, vx, vl);
+      ax = __riscv_vfmacc_vf_f64m2(ax, r01, vy, vl);
+      ax = __riscv_vfmacc_vf_f64m2(ax, r02, vz, vl);
+      __riscv_vse64_v_f64m2(ox + i, ax, vl);
+
+      vfloat64m2_t ay = __riscv_vfmv_v_f_f64m2(ty, vl);
+      ay = __riscv_vfmacc_vf_f64m2(ay, r10, vx, vl);
+      ay = __riscv_vfmacc_vf_f64m2(ay, r11, vy, vl);
+      ay = __riscv_vfmacc_vf_f64m2(ay, r12, vz, vl);
+      __riscv_vse64_v_f64m2(oy + i, ay, vl);
+
+      vfloat64m2_t az = __riscv_vfmv_v_f_f64m2(tz, vl);
+      az = __riscv_vfmacc_vf_f64m2(az, r20, vx, vl);
+      az = __riscv_vfmacc_vf_f64m2(az, r21, vy, vl);
+      az = __riscv_vfmacc_vf_f64m2(az, r22, vz, vl);
+      __riscv_vse64_v_f64m2(oz + i, az, vl);
+
+      i += vl;
+    }
+    return;
+  }
+#else
+  (void)use_rvv;
+#endif
+  for (std::size_t i = 0; i < n; ++i) {
+    const double x = sx[i], y = sy[i], z = sz[i];
+    ox[i] = r00 * x + r01 * y + r02 * z + tx;
+    oy[i] = r10 * x + r11 * y + r12 * z + ty;
+    oz[i] = r20 * x + r21 * y + r22 * z + tz;
+  }
+}
+
+struct P2PChunkResult {
+  std::array<std::array<double, 6>, 6> hessian{};
+  std::array<double, 6> gradient{};
+  double cost{0.0};
+  std::size_t valid_count{0};
+};
+
+__attribute__((noinline))
+P2PChunkResult accumulate_p2p_chunk(
+    const double* __restrict__ px, const double* __restrict__ py,
+    const double* __restrict__ pz, const double* __restrict__ tx,
+    const double* __restrict__ ty, const double* __restrict__ tz,
+    const double* __restrict__ nx, const double* __restrict__ ny,
+    const double* __restrict__ nz, const double* __restrict__ inv_sig,
+    const double* __restrict__ sw, std::size_t n, double max_corr_sq,
+    double threshold, bool geman_mcclure, bool use_rvv) {
+  P2PChunkResult out{};
+  if (n == 0U) return out;
+
+#if defined(__riscv_v)
+  if (use_rvv) {
+    // L1-resident SoA scratch for Jacobians & weights (chunk <= 256 -> 16 KB)
+    alignas(64) double j0_buf[256];
+    alignas(64) double j1_buf[256];
+    alignas(64) double j2_buf[256];
+    alignas(64) double j3_buf[256];
+    alignas(64) double j4_buf[256];
+    alignas(64) double j5_buf[256];
+    alignas(64) double w_buf[256];
+    alignas(64) double wd_buf[256];
+
+    const std::size_t vlmax = __riscv_vsetvlmax_e64m1();
+    const vfloat64m1_t vzero_full = __riscv_vfmv_v_f_f64m1(0.0, vlmax);
+    const vfloat64m1_t vzero_s = __riscv_vfmv_s_f_f64m1(0.0, 1);
+    const double max_finite = std::numeric_limits<double>::max();
+
+    // Pass 1: residual, distance mask, Geman-McClure/Huber, n x p Jacobian
+    vfloat64m1_t vcost = vzero_full;
+    std::size_t valid_count = 0;
+    for (std::size_t i = 0; i < n;) {
+      const std::size_t vl = __riscv_vsetvl_e64m1(n - i);
+      const vfloat64m1_t vpx = __riscv_vle64_v_f64m1(px + i, vl);
+      const vfloat64m1_t vpy = __riscv_vle64_v_f64m1(py + i, vl);
+      const vfloat64m1_t vpz = __riscv_vle64_v_f64m1(pz + i, vl);
+      const vfloat64m1_t vtx = __riscv_vle64_v_f64m1(tx + i, vl);
+      const vfloat64m1_t vty = __riscv_vle64_v_f64m1(ty + i, vl);
+      const vfloat64m1_t vtz = __riscv_vle64_v_f64m1(tz + i, vl);
+      const vfloat64m1_t vnx = __riscv_vle64_v_f64m1(nx + i, vl);
+      const vfloat64m1_t vny = __riscv_vle64_v_f64m1(ny + i, vl);
+      const vfloat64m1_t vnz = __riscv_vle64_v_f64m1(nz + i, vl);
+      const vfloat64m1_t vis = __riscv_vle64_v_f64m1(inv_sig + i, vl);
+      const vfloat64m1_t vsw = __riscv_vle64_v_f64m1(sw + i, vl);
+
+      const vfloat64m1_t rx = __riscv_vfsub_vv_f64m1(vtx, vpx, vl);
+      const vfloat64m1_t ry = __riscv_vfsub_vv_f64m1(vty, vpy, vl);
+      const vfloat64m1_t rz = __riscv_vfsub_vv_f64m1(vtz, vpz, vl);
+
+      vfloat64m1_t d_perp = __riscv_vfmul_vv_f64m1(vnx, rx, vl);
+      d_perp = __riscv_vfmacc_vv_f64m1(d_perp, vny, ry, vl);
+      d_perp = __riscv_vfmacc_vv_f64m1(d_perp, vnz, rz, vl);
+
+      const vfloat64m1_t m =
+          __riscv_vfmul_vv_f64m1(__riscv_vfmul_vv_f64m1(d_perp, d_perp, vl),
+                                 vis, vl);
+      vbool64_t mask = __riscv_vmfle_vf_f64m1_b64(m, max_finite, vl);
+      if (max_corr_sq > 0.0) {
+        vfloat64m1_t r2 = __riscv_vfmul_vv_f64m1(rx, rx, vl);
+        r2 = __riscv_vfmacc_vv_f64m1(r2, ry, ry, vl);
+        r2 = __riscv_vfmacc_vv_f64m1(r2, rz, rz, vl);
+        mask = __riscv_vmand_mm_b64(
+            mask, __riscv_vmfle_vf_f64m1_b64(r2, max_corr_sq, vl), vl);
+      }
+      valid_count += __riscv_vcpop_m_b64(mask, vl);
+
+      vfloat64m1_t rw;
+      if (geman_mcclure) {
+        const vfloat64m1_t denom = __riscv_vfadd_vf_f64m1(m, threshold, vl);
+        const vfloat64m1_t ratio = __riscv_vfrdiv_vf_f64m1(denom, threshold, vl);
+        rw = __riscv_vfmul_vv_f64m1(__riscv_vfmul_vv_f64m1(ratio, ratio, vl),
+                                    vsw, vl);
+      } else {
+        const vbool64_t in_thresh = __riscv_vmfle_vf_f64m1_b64(m, threshold, vl);
+        const vfloat64m1_t huber = __riscv_vfrdiv_vf_f64m1(m, threshold, vl);
+        const vfloat64m1_t vone = __riscv_vfmv_v_f_f64m1(1.0, vl);
+        rw = __riscv_vfmul_vv_f64m1(
+            __riscv_vmerge_vvm_f64m1(huber, vone, in_thresh, vl), vsw, vl);
+      }
+      const vfloat64m1_t vzero = __riscv_vfmv_v_f_f64m1(0.0, vl);
+      rw = __riscv_vmerge_vvm_f64m1(vzero, rw, mask, vl);
+      vcost = __riscv_vfmacc_vv_f64m1_tu(vcost, m, rw, vl);
+
+      const vfloat64m1_t vw = __riscv_vfmul_vv_f64m1(rw, vis, vl);
+      const vfloat64m1_t vwd = __riscv_vfmul_vv_f64m1(vw, d_perp, vl);
+      __riscv_vse64_v_f64m1(w_buf + i, vw, vl);
+      __riscv_vse64_v_f64m1(wd_buf + i, vwd, vl);
+
+      // j0..2 = n x p, j3..5 = -n
+      vfloat64m1_t vj0 = __riscv_vfmul_vv_f64m1(vny, vpz, vl);
+      vj0 = __riscv_vfnmsac_vv_f64m1(vj0, vnz, vpy, vl);
+      vfloat64m1_t vj1 = __riscv_vfmul_vv_f64m1(vnz, vpx, vl);
+      vj1 = __riscv_vfnmsac_vv_f64m1(vj1, vnx, vpz, vl);
+      vfloat64m1_t vj2 = __riscv_vfmul_vv_f64m1(vnx, vpy, vl);
+      vj2 = __riscv_vfnmsac_vv_f64m1(vj2, vny, vpx, vl);
+      __riscv_vse64_v_f64m1(j0_buf + i, vj0, vl);
+      __riscv_vse64_v_f64m1(j1_buf + i, vj1, vl);
+      __riscv_vse64_v_f64m1(j2_buf + i, vj2, vl);
+      __riscv_vse64_v_f64m1(j3_buf + i, __riscv_vfneg_v_f64m1(vnx, vl), vl);
+      __riscv_vse64_v_f64m1(j4_buf + i, __riscv_vfneg_v_f64m1(vny, vl), vl);
+      __riscv_vse64_v_f64m1(j5_buf + i, __riscv_vfneg_v_f64m1(vnz, vl), vl);
+      i += vl;
+    }
+    out.valid_count = valid_count;
+    out.cost = __riscv_vfmv_f_s_f64m1_f64(
+        __riscv_vfredusum_vs_f64m1_f64m1(vcost, vzero_s, vlmax));
+
+    // Pass 2A: rows 0, 1, 2 (3 gradient + 15 upper-tri Hessian = 18 accs, fits in 32 vregs)
+    vfloat64m1_t g0 = vzero_full, g1 = vzero_full, g2 = vzero_full;
+    vfloat64m1_t h00 = vzero_full, h01 = vzero_full, h02 = vzero_full;
+    vfloat64m1_t h03 = vzero_full, h04 = vzero_full, h05 = vzero_full;
+    vfloat64m1_t h11 = vzero_full, h12 = vzero_full, h13 = vzero_full;
+    vfloat64m1_t h14 = vzero_full, h15 = vzero_full;
+    vfloat64m1_t h22 = vzero_full, h23 = vzero_full, h24 = vzero_full;
+    vfloat64m1_t h25 = vzero_full;
+    for (std::size_t i = 0; i < n;) {
+      const std::size_t vl = __riscv_vsetvl_e64m1(n - i);
+      const vfloat64m1_t vw = __riscv_vle64_v_f64m1(w_buf + i, vl);
+      const vfloat64m1_t vwd = __riscv_vle64_v_f64m1(wd_buf + i, vl);
+      const vfloat64m1_t j0 = __riscv_vle64_v_f64m1(j0_buf + i, vl);
+      const vfloat64m1_t j1 = __riscv_vle64_v_f64m1(j1_buf + i, vl);
+      const vfloat64m1_t j2 = __riscv_vle64_v_f64m1(j2_buf + i, vl);
+      const vfloat64m1_t j3 = __riscv_vle64_v_f64m1(j3_buf + i, vl);
+      const vfloat64m1_t j4 = __riscv_vle64_v_f64m1(j4_buf + i, vl);
+      const vfloat64m1_t j5 = __riscv_vle64_v_f64m1(j5_buf + i, vl);
+
+      g0 = __riscv_vfmacc_vv_f64m1_tu(g0, vwd, j0, vl);
+      g1 = __riscv_vfmacc_vv_f64m1_tu(g1, vwd, j1, vl);
+      g2 = __riscv_vfmacc_vv_f64m1_tu(g2, vwd, j2, vl);
+
+      const vfloat64m1_t wj0 = __riscv_vfmul_vv_f64m1(vw, j0, vl);
+      h00 = __riscv_vfmacc_vv_f64m1_tu(h00, wj0, j0, vl);
+      h01 = __riscv_vfmacc_vv_f64m1_tu(h01, wj0, j1, vl);
+      h02 = __riscv_vfmacc_vv_f64m1_tu(h02, wj0, j2, vl);
+      h03 = __riscv_vfmacc_vv_f64m1_tu(h03, wj0, j3, vl);
+      h04 = __riscv_vfmacc_vv_f64m1_tu(h04, wj0, j4, vl);
+      h05 = __riscv_vfmacc_vv_f64m1_tu(h05, wj0, j5, vl);
+
+      const vfloat64m1_t wj1 = __riscv_vfmul_vv_f64m1(vw, j1, vl);
+      h11 = __riscv_vfmacc_vv_f64m1_tu(h11, wj1, j1, vl);
+      h12 = __riscv_vfmacc_vv_f64m1_tu(h12, wj1, j2, vl);
+      h13 = __riscv_vfmacc_vv_f64m1_tu(h13, wj1, j3, vl);
+      h14 = __riscv_vfmacc_vv_f64m1_tu(h14, wj1, j4, vl);
+      h15 = __riscv_vfmacc_vv_f64m1_tu(h15, wj1, j5, vl);
+
+      const vfloat64m1_t wj2 = __riscv_vfmul_vv_f64m1(vw, j2, vl);
+      h22 = __riscv_vfmacc_vv_f64m1_tu(h22, wj2, j2, vl);
+      h23 = __riscv_vfmacc_vv_f64m1_tu(h23, wj2, j3, vl);
+      h24 = __riscv_vfmacc_vv_f64m1_tu(h24, wj2, j4, vl);
+      h25 = __riscv_vfmacc_vv_f64m1_tu(h25, wj2, j5, vl);
+      i += vl;
+    }
+
+    const auto hsum = [&](vfloat64m1_t v) -> double {
+      return __riscv_vfmv_f_s_f64m1_f64(
+          __riscv_vfredusum_vs_f64m1_f64m1(v, vzero_s, vlmax));
+    };
+    out.gradient[0] = hsum(g0);
+    out.gradient[1] = hsum(g1);
+    out.gradient[2] = hsum(g2);
+    out.hessian[0][0] = hsum(h00);
+    out.hessian[0][1] = hsum(h01);
+    out.hessian[0][2] = hsum(h02);
+    out.hessian[0][3] = hsum(h03);
+    out.hessian[0][4] = hsum(h04);
+    out.hessian[0][5] = hsum(h05);
+    out.hessian[1][1] = hsum(h11);
+    out.hessian[1][2] = hsum(h12);
+    out.hessian[1][3] = hsum(h13);
+    out.hessian[1][4] = hsum(h14);
+    out.hessian[1][5] = hsum(h15);
+    out.hessian[2][2] = hsum(h22);
+    out.hessian[2][3] = hsum(h23);
+    out.hessian[2][4] = hsum(h24);
+    out.hessian[2][5] = hsum(h25);
+
+    // Pass 2B: rows 3, 4, 5 (3 gradient + 6 upper-tri Hessian = 9 accs)
+    vfloat64m1_t g3 = vzero_full, g4 = vzero_full, g5 = vzero_full;
+    vfloat64m1_t h33 = vzero_full, h34 = vzero_full, h35 = vzero_full;
+    vfloat64m1_t h44 = vzero_full, h45 = vzero_full, h55 = vzero_full;
+    for (std::size_t i = 0; i < n;) {
+      const std::size_t vl = __riscv_vsetvl_e64m1(n - i);
+      const vfloat64m1_t vw = __riscv_vle64_v_f64m1(w_buf + i, vl);
+      const vfloat64m1_t vwd = __riscv_vle64_v_f64m1(wd_buf + i, vl);
+      const vfloat64m1_t j3 = __riscv_vle64_v_f64m1(j3_buf + i, vl);
+      const vfloat64m1_t j4 = __riscv_vle64_v_f64m1(j4_buf + i, vl);
+      const vfloat64m1_t j5 = __riscv_vle64_v_f64m1(j5_buf + i, vl);
+
+      g3 = __riscv_vfmacc_vv_f64m1_tu(g3, vwd, j3, vl);
+      g4 = __riscv_vfmacc_vv_f64m1_tu(g4, vwd, j4, vl);
+      g5 = __riscv_vfmacc_vv_f64m1_tu(g5, vwd, j5, vl);
+
+      const vfloat64m1_t wj3 = __riscv_vfmul_vv_f64m1(vw, j3, vl);
+      h33 = __riscv_vfmacc_vv_f64m1_tu(h33, wj3, j3, vl);
+      h34 = __riscv_vfmacc_vv_f64m1_tu(h34, wj3, j4, vl);
+      h35 = __riscv_vfmacc_vv_f64m1_tu(h35, wj3, j5, vl);
+
+      const vfloat64m1_t wj4 = __riscv_vfmul_vv_f64m1(vw, j4, vl);
+      h44 = __riscv_vfmacc_vv_f64m1_tu(h44, wj4, j4, vl);
+      h45 = __riscv_vfmacc_vv_f64m1_tu(h45, wj4, j5, vl);
+
+      const vfloat64m1_t wj5 = __riscv_vfmul_vv_f64m1(vw, j5, vl);
+      h55 = __riscv_vfmacc_vv_f64m1_tu(h55, wj5, j5, vl);
+      i += vl;
+    }
+    out.gradient[3] = hsum(g3);
+    out.gradient[4] = hsum(g4);
+    out.gradient[5] = hsum(g5);
+    out.hessian[3][3] = hsum(h33);
+    out.hessian[3][4] = hsum(h34);
+    out.hessian[3][5] = hsum(h35);
+    out.hessian[4][4] = hsum(h44);
+    out.hessian[4][5] = hsum(h45);
+    out.hessian[5][5] = hsum(h55);
+    return out;
+  }
+#else
+  (void)use_rvv;
+#endif
+
+  // Scalar reference path (--no-rvv / non-RVV host)
+  double g[6] = {};
+  double h[6][6] = {};
+  double cost = 0.0;
+  std::size_t valid_count = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    const double rx = tx[i] - px[i];
+    const double ry = ty[i] - py[i];
+    const double rz = tz[i] - pz[i];
+    if (max_corr_sq > 0.0 && (rx * rx + ry * ry + rz * rz) > max_corr_sq) {
+      continue;
+    }
+    const double d_perp = nx[i] * rx + ny[i] * ry + nz[i] * rz;
+    const double isig = inv_sig[i];
+    const double m = (d_perp * d_perp) * isig;
+    if (!std::isfinite(m)) continue;
+    double rw = 1.0;
+    if (geman_mcclure) {
+      const double ratio = threshold / (threshold + m);
+      rw = ratio * ratio;
+    } else {
+      rw = m <= threshold ? 1.0 : threshold / m;
+    }
+    rw *= sw[i];
+    cost += m * rw;
+    ++valid_count;
+    const double w = rw * isig;
+    const double wd = w * d_perp;
+    const double j[6] = {ny[i] * pz[i] - nz[i] * py[i],
+                         nz[i] * px[i] - nx[i] * pz[i],
+                         nx[i] * py[i] - ny[i] * px[i],
+                         -nx[i], -ny[i], -nz[i]};
+    for (std::size_t r = 0; r < 6; ++r) {
+      g[r] += wd * j[r];
+      const double wjr = w * j[r];
+      for (std::size_t c = r; c < 6; ++c) {
+        h[r][c] += wjr * j[c];
+      }
+    }
+  }
+  out.cost = cost;
+  out.valid_count = valid_count;
+  for (std::size_t r = 0; r < 6; ++r) {
+    out.gradient[r] = g[r];
+    for (std::size_t c = r; c < 6; ++c) {
+      out.hessian[r][c] = h[r][c];
+    }
+  }
+  return out;
 }
 
 std::array<std::array<double, 6>, 3> jacobian(const Vec3& point) {
@@ -1787,23 +2388,45 @@ void integrate_map(
     const std::vector<SourceVoxel>& voxels, const Pose& pose, double map_leaf,
     VoxelMap& map, std::vector<Vec3>* newly_added = nullptr) {
   const Mat3 rot = rotation_matrix(pose.rotation);
-  const Mat3 rot_t = transpose(rot);
+  const auto& R = rot.value;
   const Vec3 trans = pose.translation;
+  const double inv_map_leaf = 1.0 / map_leaf;
   for (const auto& source : voxels) {
     const Vec3& sm = source.mean;
     const Vec3 world_mean{
-        rot.value[0][0] * sm.x + rot.value[0][1] * sm.y +
-            rot.value[0][2] * sm.z + trans.x,
-        rot.value[1][0] * sm.x + rot.value[1][1] * sm.y +
-            rot.value[1][2] * sm.z + trans.y,
-        rot.value[2][0] * sm.x + rot.value[2][1] * sm.y +
-            rot.value[2][2] * sm.z + trans.z,
+        R[0][0] * sm.x + R[0][1] * sm.y + R[0][2] * sm.z + trans.x,
+        R[1][0] * sm.x + R[1][1] * sm.y + R[1][2] * sm.z + trans.y,
+        R[2][0] * sm.x + R[2][1] * sm.y + R[2][2] * sm.z + trans.z,
     };
-    const Mat3 world_covariance =
-        multiply_matrix(multiply_matrix(rot, source.covariance), rot_t);
-    const VoxelKey key = voxel_key(world_mean, map_leaf);
+    const auto& C = source.covariance.value;
+    const double t00 = R[0][0] * C[0][0] + R[0][1] * C[1][0] + R[0][2] * C[2][0];
+    const double t01 = R[0][0] * C[0][1] + R[0][1] * C[1][1] + R[0][2] * C[2][1];
+    const double t02 = R[0][0] * C[0][2] + R[0][1] * C[1][2] + R[0][2] * C[2][2];
+    const double t10 = R[1][0] * C[0][0] + R[1][1] * C[1][0] + R[1][2] * C[2][0];
+    const double t11 = R[1][0] * C[0][1] + R[1][1] * C[1][1] + R[1][2] * C[2][1];
+    const double t12 = R[1][0] * C[0][2] + R[1][1] * C[1][2] + R[1][2] * C[2][2];
+    const double t20 = R[2][0] * C[0][0] + R[2][1] * C[1][0] + R[2][2] * C[2][0];
+    const double t21 = R[2][0] * C[0][1] + R[2][1] * C[1][1] + R[2][2] * C[2][1];
+    const double t22 = R[2][0] * C[0][2] + R[2][1] * C[1][2] + R[2][2] * C[2][2];
+    const double wc00 = t00 * R[0][0] + t01 * R[0][1] + t02 * R[0][2];
+    const double wc01 = t00 * R[1][0] + t01 * R[1][1] + t02 * R[1][2];
+    const double wc02 = t00 * R[2][0] + t01 * R[2][1] + t02 * R[2][2];
+    const double wc11 = t10 * R[1][0] + t11 * R[1][1] + t12 * R[1][2];
+    const double wc12 = t10 * R[2][0] + t11 * R[2][1] + t12 * R[2][2];
+    const double wc22 = t20 * R[2][0] + t21 * R[2][1] + t22 * R[2][2];
+    const VoxelKey key = voxel_key_inv(world_mean, inv_map_leaf);
     MapVoxel* __restrict__ target = map.find(key);
     if (target == nullptr) {
+      Mat3 world_covariance{};
+      world_covariance.value[0][0] = wc00;
+      world_covariance.value[0][1] = wc01;
+      world_covariance.value[0][2] = wc02;
+      world_covariance.value[1][0] = wc01;
+      world_covariance.value[1][1] = wc11;
+      world_covariance.value[1][2] = wc12;
+      world_covariance.value[2][0] = wc02;
+      world_covariance.value[2][1] = wc12;
+      world_covariance.value[2][2] = wc22;
       map.insert(key, MapVoxel{world_mean, world_covariance, source.intensity,
                                source.weight});
       if (newly_added != nullptr) newly_added->push_back(world_mean);
@@ -1823,13 +2446,12 @@ void integrate_map(
     const double dsy = world_mean.y - nmy;
     const double dsz = world_mean.z - nmz;
     const auto& tc = target->covariance.value;
-    const auto& wc = world_covariance.value;
-    const double c00 = (tw * (tc[0][0] + dtx * dtx) + sw * (wc[0][0] + dsx * dsx)) * inv_w;
-    const double c01 = (tw * (tc[0][1] + dtx * dty) + sw * (wc[0][1] + dsx * dsy)) * inv_w;
-    const double c02 = (tw * (tc[0][2] + dtx * dtz) + sw * (wc[0][2] + dsx * dsz)) * inv_w;
-    const double c11 = (tw * (tc[1][1] + dty * dty) + sw * (wc[1][1] + dsy * dsy)) * inv_w;
-    const double c12 = (tw * (tc[1][2] + dty * dtz) + sw * (wc[1][2] + dsy * dsz)) * inv_w;
-    const double c22 = (tw * (tc[2][2] + dtz * dtz) + sw * (wc[2][2] + dsz * dsz)) * inv_w;
+    const double c00 = (tw * (tc[0][0] + dtx * dtx) + sw * (wc00 + dsx * dsx)) * inv_w;
+    const double c01 = (tw * (tc[0][1] + dtx * dty) + sw * (wc01 + dsx * dsy)) * inv_w;
+    const double c02 = (tw * (tc[0][2] + dtx * dtz) + sw * (wc02 + dsx * dsz)) * inv_w;
+    const double c11 = (tw * (tc[1][1] + dty * dty) + sw * (wc11 + dsy * dsy)) * inv_w;
+    const double c12 = (tw * (tc[1][2] + dty * dtz) + sw * (wc12 + dsy * dsz)) * inv_w;
+    const double c22 = (tw * (tc[2][2] + dtz * dtz) + sw * (wc22 + dsz * dsz)) * inv_w;
     target->covariance.value[0][0] = c00;
     target->covariance.value[0][1] = c01;
     target->covariance.value[0][2] = c02;
@@ -2207,9 +2829,14 @@ class Probe {
 
     const auto o1_start = now_ns();
     const auto source =
-        voxelize(frame, arguments_.source_leaf, arguments_.rvv_o1,
-                 arguments_.min_voxel_points, arguments_.cov_regularization,
-                 &o1_scratch_);
+        (arguments_.point_to_plane && arguments_.threads > 1)
+            ? voxelize_parallel(frame, arguments_.source_leaf, pool_,
+                                arguments_.min_voxel_points,
+                                arguments_.cov_regularization,
+                                o1_parallel_scratch_)
+            : voxelize(frame, arguments_.source_leaf, arguments_.rvv_o1,
+                       arguments_.min_voxel_points,
+                       arguments_.cov_regularization, &o1_scratch_);
     metrics.source_voxels = source.size();
     metrics.stage_ns[1] = now_ns() - o1_start;
     metrics.logical_bytes[1] =
@@ -2262,7 +2889,17 @@ class Probe {
         std::uint64_t candidate_sum{0};
         std::uint64_t selected_sum{0};
       };
-      std::vector<CachedPlane> cache(source.size());
+      const std::size_t n_src = source.size();
+      std::vector<double> src_x(n_src), src_y(n_src), src_z(n_src),
+          src_w(n_src);
+      for (std::size_t i = 0; i < n_src; ++i) {
+        src_x[i] = source[i].mean.x;
+        src_y[i] = source[i].mean.y;
+        src_z[i] = source[i].mean.z;
+        src_w[i] = std::min(source[i].weight, 50.0);
+      }
+      std::vector<CachedPlane> cache(n_src);
+      const double inv_map_leaf = 1.0 / arguments_.map_leaf;
       const double max_corr_sq =
           arguments_.max_correspondence_dist > 0.0
               ? arguments_.max_correspondence_dist *
@@ -2271,9 +2908,9 @@ class Probe {
       const double min_sigma_sq =
           arguments_.plane_sigma * arguments_.plane_sigma;
       const double threshold = arguments_.robust_threshold;
-      const std::size_t chunk_size = 256U;
+      constexpr std::size_t chunk_size = 256U;
       const std::size_t num_chunks =
-          (source.size() + chunk_size - 1U) / chunk_size;
+          (n_src + chunk_size - 1U) / chunk_size;
       std::vector<ChunkAccum> chunks(num_chunks);
 
       std::array<std::array<double, 6>, 6> last_h_lidar{};
@@ -2286,84 +2923,88 @@ class Probe {
 
         const auto o234_start = now_ns();
         pool_.run(num_chunks, [&](std::size_t chunk_idx) {
-          ChunkAccum acc{};
           const std::size_t begin = chunk_idx * chunk_size;
-          const std::size_t end = std::min(source.size(), begin + chunk_size);
-          for (std::size_t index = begin; index < end; ++index) {
-            const Vec3& sm = source[index].mean;
-            const Vec3 pw{
-                rot_mat.value[0][0] * sm.x + rot_mat.value[0][1] * sm.y +
-                    rot_mat.value[0][2] * sm.z + trans.x,
-                rot_mat.value[1][0] * sm.x + rot_mat.value[1][1] * sm.y +
-                    rot_mat.value[1][2] * sm.z + trans.y,
-                rot_mat.value[2][0] * sm.x + rot_mat.value[2][1] * sm.y +
-                    rot_mat.value[2][2] * sm.z + trans.z,
-            };
-            const VoxelKey base = voxel_key(pw, arguments_.map_leaf);
+          const std::size_t end = std::min(n_src, begin + chunk_size);
+          const std::size_t len = end - begin;
+
+          alignas(64) double pw_x[chunk_size];
+          alignas(64) double pw_y[chunk_size];
+          alignas(64) double pw_z[chunk_size];
+          transform_chunk_soa(src_x.data() + begin, src_y.data() + begin,
+                              src_z.data() + begin, len, rot_mat, trans,
+                              arguments_.rvv_o6, pw_x, pw_y, pw_z);
+
+          alignas(64) double v_px[chunk_size];
+          alignas(64) double v_py[chunk_size];
+          alignas(64) double v_pz[chunk_size];
+          alignas(64) double v_tx[chunk_size];
+          alignas(64) double v_ty[chunk_size];
+          alignas(64) double v_tz[chunk_size];
+          alignas(64) double v_nx[chunk_size];
+          alignas(64) double v_ny[chunk_size];
+          alignas(64) double v_nz[chunk_size];
+          alignas(64) double v_isig[chunk_size];
+          alignas(64) double v_sw[chunk_size];
+
+          std::size_t valid_n = 0;
+          std::uint64_t cand_sum = 0;
+          std::uint64_t sel_sum = 0;
+          for (std::size_t k = 0; k < len; ++k) {
+            const std::size_t index = begin + k;
+            const Vec3 pw{pw_x[k], pw_y[k], pw_z[k]};
+            const VoxelKey base = voxel_key_inv(pw, inv_map_leaf);
             CachedPlane& entry = cache[index];
             if (!entry.populated || !(entry.key == base)) {
               entry.key = base;
               entry.populated = 1U;
               entry.valid = 0U;
-              const CandidateSet cands =
-                  query_candidates(map_, pw, arguments_.map_leaf);
-              if (cands.count >= 3U) {
-                const TargetAggregate target = aggregate_candidates(
-                    cands, arguments_.neighbors,
-                    arguments_.cov_regularization);
-                if (target.valid && target.selected >= 3U) {
-                  Vec3 normal{};
-                  double lambda3 = 0.0;
-                  if (extract_plane_normal(target.covariance,
-                                           arguments_.plane_ratio, normal,
-                                           lambda3)) {
-                    entry.target_mean = target.mean;
-                    entry.normal = normal;
-                    entry.inv_sigma_sq =
-                        1.0 / std::max(lambda3, min_sigma_sq);
-                    entry.candidates = target.candidates;
-                    entry.selected = target.selected;
-                    entry.valid = 1U;
-                  }
+              const TargetAggregate target = query_and_aggregate_p2p(
+                  map_, pw, arguments_.map_leaf, inv_map_leaf,
+                  arguments_.neighbors, arguments_.cov_regularization);
+              if (target.valid && target.selected >= 3U) {
+                Vec3 normal{};
+                double lambda3 = 0.0;
+                if (extract_plane_normal(target.covariance,
+                                         arguments_.plane_ratio, normal,
+                                         lambda3)) {
+                  entry.target_mean = target.mean;
+                  entry.normal = normal;
+                  entry.inv_sigma_sq =
+                      1.0 / std::max(lambda3, min_sigma_sq);
+                  entry.candidates = target.candidates;
+                  entry.selected = target.selected;
+                  entry.valid = 1U;
                 }
               }
             }
             if (!entry.valid) continue;
-            const Vec3 residual = subtract(entry.target_mean, pw);
-            if (max_corr_sq > 0.0 && dot(residual, residual) > max_corr_sq) {
-              continue;
-            }
-            const double d_perp = dot(entry.normal, residual);
-            const double mahalanobis = (d_perp * d_perp) * entry.inv_sigma_sq;
-            if (!std::isfinite(mahalanobis)) continue;
-            double robust_weight = 1.0;
-            if (arguments_.geman_mcclure) {
-              const double ratio = threshold / (threshold + mahalanobis);
-              robust_weight = ratio * ratio;
-            } else {
-              robust_weight =
-                  mahalanobis <= threshold ? 1.0 : threshold / mahalanobis;
-            }
-            robust_weight *= std::min(source[index].weight, 50.0);
-            acc.cost += mahalanobis * robust_weight;
-            ++acc.valid_count;
-            acc.candidate_sum += entry.candidates;
-            acc.selected_sum += entry.selected;
-
-            const double w = robust_weight * entry.inv_sigma_sq;
-            const Vec3 nxp = cross(entry.normal, pw);
-            const double j[6] = {nxp.x,           nxp.y,
-                                 nxp.z,           -entry.normal.x,
-                                 -entry.normal.y, -entry.normal.z};
-            const double wd = w * d_perp;
-            for (std::size_t r = 0; r < 6; ++r) {
-              acc.gradient[r] += wd * j[r];
-              const double wjr = w * j[r];
-              for (std::size_t c = r; c < 6; ++c) {
-                acc.hessian[r][c] += wjr * j[c];
-              }
-            }
+            v_px[valid_n] = pw.x;
+            v_py[valid_n] = pw.y;
+            v_pz[valid_n] = pw.z;
+            v_tx[valid_n] = entry.target_mean.x;
+            v_ty[valid_n] = entry.target_mean.y;
+            v_tz[valid_n] = entry.target_mean.z;
+            v_nx[valid_n] = entry.normal.x;
+            v_ny[valid_n] = entry.normal.y;
+            v_nz[valid_n] = entry.normal.z;
+            v_isig[valid_n] = entry.inv_sigma_sq;
+            v_sw[valid_n] = src_w[index];
+            cand_sum += entry.candidates;
+            sel_sum += entry.selected;
+            ++valid_n;
           }
+
+          const P2PChunkResult res = accumulate_p2p_chunk(
+              v_px, v_py, v_pz, v_tx, v_ty, v_tz, v_nx, v_ny, v_nz, v_isig,
+              v_sw, valid_n, max_corr_sq, threshold, arguments_.geman_mcclure,
+              arguments_.rvv_o6);
+          ChunkAccum acc{};
+          acc.hessian = res.hessian;
+          acc.gradient = res.gradient;
+          acc.cost = res.cost;
+          acc.valid_count = res.valid_count;
+          acc.candidate_sum = cand_sum;
+          acc.selected_sum = sel_sum;
           chunks[chunk_idx] = acc;
         }, 1U);
 
@@ -2763,6 +3404,7 @@ class Probe {
   const std::vector<Quaternion>& orientations_;
   VoxelMap map_;
   FlatAccumulatorMap o1_scratch_;
+  ParallelVoxelScratch o1_parallel_scratch_;
   LioIekf iekf_;
   std::size_t frames_integrated_{0};
   Pose previous_pose_{};
@@ -3305,6 +3947,113 @@ int run_live_udp(const Arguments& args) {
 }
 #endif
 
+void decode_and_deskew_packet_fast(
+    const LivoxLidarCartesianHighRawPoint* __restrict__ raw,
+    std::uint32_t dot_num, bool filter_zero_points, double min_range_sq,
+    double max_range_sq, const Quaternion& rel_start, const Quaternion& rel_end,
+    double inv_dot_span, bool use_rvv, std::vector<RawPoint>& out_points) {
+  const Mat3 r0 = rotation_matrix(rel_start);
+  const Mat3 r1 = rotation_matrix(rel_end);
+  const double a00 = r0.value[0][0], a01 = r0.value[0][1], a02 = r0.value[0][2];
+  const double a10 = r0.value[1][0], a11 = r0.value[1][1], a12 = r0.value[1][2];
+  const double a20 = r0.value[2][0], a21 = r0.value[2][1], a22 = r0.value[2][2];
+  const double d00 = r1.value[0][0] - a00, d01 = r1.value[0][1] - a01,
+               d02 = r1.value[0][2] - a02;
+  const double d10 = r1.value[1][0] - a10, d11 = r1.value[1][1] - a11,
+               d12 = r1.value[1][2] - a12;
+  const double d20 = r1.value[2][0] - a20, d21 = r1.value[2][1] - a21,
+               d22 = r1.value[2][2] - a22;
+
+  constexpr std::size_t kBlk = 128U;
+  alignas(64) double bx[kBlk], by[kBlk], bz[kBlk], bf[kBlk];
+  alignas(64) double ox[kBlk], oy[kBlk], oz[kBlk];
+  double bref[kBlk];
+
+  std::uint32_t pos = 0;
+  while (pos < dot_num) {
+    const std::uint32_t chunk_end =
+        std::min<std::uint32_t>(dot_num, pos + static_cast<std::uint32_t>(kBlk));
+    std::size_t n = 0;
+    for (std::uint32_t idx = pos; idx < chunk_end; ++idx) {
+      const std::int32_t rx = raw[idx].x;
+      const std::int32_t ry = raw[idx].y;
+      const std::int32_t rz = raw[idx].z;
+      if (filter_zero_points && (rx | ry | rz) == 0) continue;
+      const double x = static_cast<double>(rx) * 0.001;
+      const double y = static_cast<double>(ry) * 0.001;
+      const double z = static_cast<double>(rz) * 0.001;
+      if (min_range_sq > 0.0 || max_range_sq > 0.0) {
+        const double r2 = x * x + y * y + z * z;
+        if ((min_range_sq > 0.0 && r2 < min_range_sq) ||
+            (max_range_sq > 0.0 && r2 > max_range_sq)) {
+          continue;
+        }
+      }
+      bx[n] = x;
+      by[n] = y;
+      bz[n] = z;
+      bf[n] = static_cast<double>(idx) * inv_dot_span;
+      bref[n] = static_cast<double>(raw[idx].reflectivity);
+      ++n;
+    }
+
+#if defined(__riscv_v)
+    if (use_rvv && n > 0U) {
+      for (std::size_t i = 0; i < n;) {
+        const std::size_t vl = __riscv_vsetvl_e64m2(n - i);
+        const vfloat64m2_t vx = __riscv_vle64_v_f64m2(bx + i, vl);
+        const vfloat64m2_t vy = __riscv_vle64_v_f64m2(by + i, vl);
+        const vfloat64m2_t vz = __riscv_vle64_v_f64m2(bz + i, vl);
+        const vfloat64m2_t vf = __riscv_vle64_v_f64m2(bf + i, vl);
+
+        const vfloat64m2_t m00 = __riscv_vfadd_vf_f64m2(__riscv_vfmul_vf_f64m2(vf, d00, vl), a00, vl);
+        const vfloat64m2_t m01 = __riscv_vfadd_vf_f64m2(__riscv_vfmul_vf_f64m2(vf, d01, vl), a01, vl);
+        const vfloat64m2_t m02 = __riscv_vfadd_vf_f64m2(__riscv_vfmul_vf_f64m2(vf, d02, vl), a02, vl);
+        vfloat64m2_t rxv = __riscv_vfmul_vv_f64m2(m00, vx, vl);
+        rxv = __riscv_vfmacc_vv_f64m2(rxv, m01, vy, vl);
+        rxv = __riscv_vfmacc_vv_f64m2(rxv, m02, vz, vl);
+        __riscv_vse64_v_f64m2(ox + i, rxv, vl);
+
+        const vfloat64m2_t m10 = __riscv_vfadd_vf_f64m2(__riscv_vfmul_vf_f64m2(vf, d10, vl), a10, vl);
+        const vfloat64m2_t m11 = __riscv_vfadd_vf_f64m2(__riscv_vfmul_vf_f64m2(vf, d11, vl), a11, vl);
+        const vfloat64m2_t m12 = __riscv_vfadd_vf_f64m2(__riscv_vfmul_vf_f64m2(vf, d12, vl), a12, vl);
+        vfloat64m2_t ryv = __riscv_vfmul_vv_f64m2(m10, vx, vl);
+        ryv = __riscv_vfmacc_vv_f64m2(ryv, m11, vy, vl);
+        ryv = __riscv_vfmacc_vv_f64m2(ryv, m12, vz, vl);
+        __riscv_vse64_v_f64m2(oy + i, ryv, vl);
+
+        const vfloat64m2_t m20 = __riscv_vfadd_vf_f64m2(__riscv_vfmul_vf_f64m2(vf, d20, vl), a20, vl);
+        const vfloat64m2_t m21 = __riscv_vfadd_vf_f64m2(__riscv_vfmul_vf_f64m2(vf, d21, vl), a21, vl);
+        const vfloat64m2_t m22 = __riscv_vfadd_vf_f64m2(__riscv_vfmul_vf_f64m2(vf, d22, vl), a22, vl);
+        vfloat64m2_t rzv = __riscv_vfmul_vv_f64m2(m20, vx, vl);
+        rzv = __riscv_vfmacc_vv_f64m2(rzv, m21, vy, vl);
+        rzv = __riscv_vfmacc_vv_f64m2(rzv, m22, vz, vl);
+        __riscv_vse64_v_f64m2(oz + i, rzv, vl);
+        i += vl;
+      }
+      for (std::size_t i = 0; i < n; ++i) {
+        out_points.push_back({{ox[i], oy[i], oz[i]}, bref[i]});
+      }
+      pos = chunk_end;
+      continue;
+    }
+#else
+    (void)use_rvv;
+#endif
+
+    for (std::size_t i = 0; i < n; ++i) {
+      const double f = bf[i];
+      const double x = bx[i], y = by[i], z = bz[i];
+      out_points.push_back(
+          {{(a00 + f * d00) * x + (a01 + f * d01) * y + (a02 + f * d02) * z,
+            (a10 + f * d10) * x + (a11 + f * d11) * y + (a12 + f * d12) * z,
+            (a20 + f * d20) * x + (a21 + f * d21) * y + (a22 + f * d22) * z},
+           bref[i]});
+    }
+    pos = chunk_end;
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3461,38 +4210,42 @@ int main(int argc, char** argv) {
       const double inv_dot_span =
           record.dot_num > 1U ? 1.0 / static_cast<double>(record.dot_num - 1U)
                               : 0.0;
-      for (std::uint32_t index = 0; index < record.dot_num; ++index) {
-        if (args.filter_zero_points &&
-            raw[index].x == 0 && raw[index].y == 0 && raw[index].z == 0) {
-          continue;
-        }
-        Vec3 point{raw[index].x * 0.001, raw[index].y * 0.001,
-                   raw[index].z * 0.001};
-        if (min_range_sq > 0.0 || max_range_sq > 0.0) {
-          const double range_sq = dot(point, point);
-          if ((min_range_sq > 0.0 && range_sq < min_range_sq) ||
-              (max_range_sq > 0.0 && range_sq > max_range_sq)) {
+      if (fast_deskew) {
+        decode_and_deskew_packet_fast(raw, record.dot_num,
+                                      args.filter_zero_points, min_range_sq,
+                                      max_range_sq, rel_start, rel_end,
+                                      inv_dot_span, args.rvv_o6, frame.points);
+      } else {
+        for (std::uint32_t index = 0; index < record.dot_num; ++index) {
+          if (args.filter_zero_points &&
+              raw[index].x == 0 && raw[index].y == 0 && raw[index].z == 0) {
             continue;
           }
+          Vec3 point{raw[index].x * 0.001, raw[index].y * 0.001,
+                     raw[index].z * 0.001};
+          if (min_range_sq > 0.0 || max_range_sq > 0.0) {
+            const double range_sq = dot(point, point);
+            if ((min_range_sq > 0.0 && range_sq < min_range_sq) ||
+                (max_range_sq > 0.0 && range_sq > max_range_sq)) {
+              continue;
+            }
+          }
+          if (args.deskew) {
+            const double fraction =
+                record.dot_num > 1U
+                    ? static_cast<double>(index) /
+                          static_cast<double>(record.dot_num - 1U)
+                    : 0.0;
+            const Quaternion orientation =
+                slerp(packet_start_orientation, packet_end_orientation,
+                      fraction);
+            const Quaternion relative =
+                normalized(multiply(ref_conj, orientation));
+            point = rotate(relative, point);
+          }
+          frame.points.push_back(
+              {point, static_cast<double>(raw[index].reflectivity)});
         }
-        if (fast_deskew) {
-          const double fraction = static_cast<double>(index) * inv_dot_span;
-          const Quaternion relative = slerp(rel_start, rel_end, fraction);
-          point = rotate(relative, point);
-        } else if (args.deskew) {
-          const double fraction =
-              record.dot_num > 1U
-                  ? static_cast<double>(index) /
-                        static_cast<double>(record.dot_num - 1U)
-                  : 0.0;
-          const Quaternion orientation =
-              slerp(packet_start_orientation, packet_end_orientation, fraction);
-          const Quaternion relative =
-              normalized(multiply(ref_conj, orientation));
-          point = rotate(relative, point);
-        }
-        frame.points.push_back(
-            {point, static_cast<double>(raw[index].reflectivity)});
       }
       frame.end_ns = std::max(
           frame.end_ns, record.sensor_timestamp_ns + packet_span_ns);
