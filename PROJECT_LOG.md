@@ -332,3 +332,9 @@
   - **End-to-end total latency**: **`8.51–8.95 ms`** (**11.2× real-time** at 10 Hz).
   - **Accuracy**: `ros2 topic echo /k3_lio/odom` at `t=4.06 s` measured `(0.57, 0.44, -0.18) mm` (**`0.74 mm`** 3D drift).
   - **Memory**: **`67.0 MB`** RSS (`68,620 KB`, `0.42%` of 16 GB RAM; +34 MB from FastRTPS/DDS runtime vs 33.2 MB standalone).
+- **Phase 17b (Bare-Metal Hardening of `k3_lio_ros2`)**:
+  - Replaced single-threaded voxelization and per-frame heap allocations in `ros2/k3_lio_ros2/src/k3_lio_node.cpp` with our bare-metal **8-core lock-free spatial-slab parallel voxelizer**, zero-malloc pre-allocated scratch buffers, lazy `PointCloud2` publishing, and optional `input_mode:=udp` direct-UDP ingest.
+  - **K3 Real-Board Result (`live_10s`, 6 cm, 62k voxels, ROS 2 Jazzy FastRTPS)**:
+    - True ROS 2 middleware overhead dropped to **`0.23 ms`** (`0.12 ms` decode + `0.11 ms` Odometry/TF publish; `0.38 ms` with full 6,000-point `PointCloud2` publish).
+    - End-to-end latency dropped **`8.79 ms → 6.00 ms`** (`6.04 ms` with always-publish cloud; **16.7× real-time**).
+    - RSS memory dropped **`67.0 MB → 57.2 MB`** (`58,604 KB`, `0.36%` of K3's 16 GB RAM).

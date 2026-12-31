@@ -1,17 +1,18 @@
-// Thin ROS 2 (Humble / Jazzy) wrapper node around the pure C++17 k3_lio core.
-// Zero Eigen, zero PCL — directly reuses k3_lio::VoxelBlockMap, LioIekf,
-// WorkerPool, RVV 1.0 Point-to-Plane kernels, and AsyncLoopClosureWorker.
-//
-// Subscribes (standard ROS 2 topics):
-//   /skylandx/lidar  (sensor_msgs/msg/PointCloud2)
-//   /skylandx/imu    (sensor_msgs/msg/Imu)
-// Publishes (Nav2 / RViz2 / Vision-node compatible):
-//   /k3_lio/odom             (nav_msgs/msg/Odometry)
-//   /k3_lio/cloud_registered (sensor_msgs/msg/PointCloud2)
-//   /tf                      (odom -> base_link)
+// Hardware-aware ROS 2 (Humble / Jazzy) node for SpacemiT K3.
+// Keeps 100% of bare-metal K3 optimizations on the hot path:
+//   - Zero-allocation pre-allocated scratch buffers
+//   - 8-core lock-free spatial-slab parallel voxelization ((key.x >> 3) & 7)
+//   - 4x4x4 VoxelBlockMap (64-bit occupancy bitmask + RVA23 Zbb ctz)
+//   - L1-chunked RVV 1.0 FP64 Point-to-Plane Hessian kernels (zero spills)
+//   - Hybrid Zihintpause spin-then-park WorkerPool (0.83 us barrier)
+//   - 18-DoF ES-IEKF (gravity alignment + ZUPT + centripetal lever arm)
+//   - Non-blocking AsyncLoopClosureWorker (SE(3) Lie-manifold LM PGO)
+//   - Dual input mode: standard ROS 2 topics OR direct-UDP (SkylandX C01 /
+//     Livox Mid-360 / Generic K3LI) bypassing driver->DDS PointCloud2 copy.
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -19,7 +20,15 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#if defined(__linux__)
+#include <arpa/inet.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -31,6 +40,7 @@
 
 #include "k3_lio/deskew_se3.hpp"
 #include "k3_lio/es_iekf.hpp"
+#include "k3_lio/lidar_source.hpp"
 #include "k3_lio/loop_closure.hpp"
 #include "k3_lio/math_types.hpp"
 #include "k3_lio/rvv_p2p_kernels.hpp"
@@ -40,6 +50,147 @@
 namespace {
 
 using namespace k3_lio;
+
+// Zero-malloc reusable flat open-addressing voxel accumulator (per worker bucket).
+class FlatVoxelTable {
+ public:
+  struct Entry {
+    VoxelKey key{};
+    double sx{0.0}, sy{0.0}, sz{0.0};
+    std::uint32_t count{0};
+  };
+
+  void reset(std::size_t expected) {
+    entries_.clear();
+    std::size_t cap = 64U;
+    while (cap < expected * 2U) cap <<= 1U;
+    if (slots_.size() < cap) {
+      slots_.assign(cap, kEmpty);
+    } else {
+      std::fill(slots_.begin(), slots_.end(), kEmpty);
+    }
+    mask_ = slots_.size() - 1U;
+  }
+
+  inline void accumulate(const VoxelKey& key, double x, double y, double z) {
+    if ((entries_.size() + 1U) * 10U >= slots_.size() * 7U) {
+      rehash(slots_.size() * 2U);
+    }
+    std::size_t idx = VoxelHash{}(key) & mask_;
+    while (true) {
+      const std::uint32_t slot = slots_[idx];
+      if (slot == kEmpty) {
+        const std::uint32_t new_id = static_cast<std::uint32_t>(entries_.size());
+        slots_[idx] = new_id;
+        entries_.push_back({key, x, y, z, 1U});
+        return;
+      }
+      auto& e = entries_[slot];
+      if (e.key == key) {
+        e.sx += x;
+        e.sy += y;
+        e.sz += z;
+        ++e.count;
+        return;
+      }
+      idx = (idx + 1U) & mask_;
+    }
+  }
+
+  const std::vector<Entry>& entries() const { return entries_; }
+
+ private:
+  static constexpr std::uint32_t kEmpty = 0xFFFFFFFFU;
+
+  void rehash(std::size_t new_cap) {
+    slots_.assign(new_cap, kEmpty);
+    mask_ = new_cap - 1U;
+    for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(entries_.size()); ++i) {
+      std::size_t idx = VoxelHash{}(entries_[i].key) & mask_;
+      while (slots_[idx] != kEmpty) idx = (idx + 1U) & mask_;
+      slots_[idx] = i;
+    }
+  }
+
+  std::vector<std::uint32_t> slots_;
+  std::vector<Entry> entries_;
+  std::size_t mask_{0};
+};
+
+// Reusable 8-bucket lock-free spatial-slab parallel voxelizer (matches bare-metal K3).
+struct ParallelVoxelizerScratch {
+  static constexpr std::size_t kBuckets = 8U;
+  struct BinItem {
+    VoxelKey key{};
+    std::uint32_t idx{0};
+  };
+  std::array<std::array<std::vector<BinItem>, kBuckets>, kBuckets> bins;
+  std::array<FlatVoxelTable, kBuckets> tables;
+  std::array<std::vector<Vec3>, kBuckets> out_buckets;
+};
+
+void voxelize_parallel_zero_alloc(const std::vector<Vec3>& pts, double leaf,
+                                  WorkerPool& pool,
+                                  ParallelVoxelizerScratch& scratch,
+                                  std::vector<Vec3>& out_voxels) {
+  constexpr std::size_t kB = ParallelVoxelizerScratch::kBuckets;
+  out_voxels.clear();
+  const std::size_t n_pts = pts.size();
+  if (n_pts == 0U) return;
+  const double inv_leaf = 1.0 / leaf;
+  const std::size_t per_worker = (n_pts + kB - 1U) / kB;
+
+  // Stage 1: parallel key computation + spatial-slab bucketing ((key.x >> 3) & 7)
+  pool.run(kB, [&](std::size_t t) {
+    auto& my_bins = scratch.bins[t];
+    for (std::size_t b = 0; b < kB; ++b) {
+      my_bins[b].clear();
+      if (my_bins[b].capacity() < per_worker / kB + 64U) {
+        my_bins[b].reserve(per_worker / kB + 64U);
+      }
+    }
+    const std::size_t beg = t * per_worker;
+    const std::size_t end = std::min(n_pts, beg + per_worker);
+    for (std::size_t i = beg; i < end; ++i) {
+      const Vec3& p = pts[i];
+      const VoxelKey key{static_cast<std::int32_t>(std::floor(p.x * inv_leaf)),
+                         static_cast<std::int32_t>(std::floor(p.y * inv_leaf)),
+                         static_cast<std::int32_t>(std::floor(p.z * inv_leaf))};
+      const std::size_t b =
+          static_cast<std::size_t>((key.x >> 3) & static_cast<std::int32_t>(kB - 1U));
+      my_bins[b].push_back({key, static_cast<std::uint32_t>(i)});
+    }
+  }, 1U);
+
+  // Stage 2: lock-free per-bucket accumulation
+  pool.run(kB, [&](std::size_t b) {
+    std::size_t total = 0;
+    for (std::size_t t = 0; t < kB; ++t) total += scratch.bins[t][b].size();
+    auto& tbl = scratch.tables[b];
+    tbl.reset(total / 2U + 32U);
+    for (std::size_t t = 0; t < kB; ++t) {
+      for (const auto& item : scratch.bins[t][b]) {
+        const Vec3& p = pts[item.idx];
+        tbl.accumulate(item.key, p.x, p.y, p.z);
+      }
+    }
+    auto& out_b = scratch.out_buckets[b];
+    out_b.clear();
+    out_b.reserve(tbl.entries().size());
+    for (const auto& e : tbl.entries()) {
+      const double inv_c = 1.0 / static_cast<double>(e.count);
+      out_b.push_back({e.sx * inv_c, e.sy * inv_c, e.sz * inv_c});
+    }
+  }, 1U);
+
+  std::size_t total_vox = 0;
+  for (std::size_t b = 0; b < kB; ++b) total_vox += scratch.out_buckets[b].size();
+  out_voxels.reserve(total_vox);
+  for (std::size_t b = 0; b < kB; ++b) {
+    out_voxels.insert(out_voxels.end(), scratch.out_buckets[b].begin(),
+                      scratch.out_buckets[b].end());
+  }
+}
 
 bool extract_plane_normal_jacobi(const Mat3& cov, double plane_ratio,
                                  Vec3& out_normal, double& out_lambda3) {
@@ -118,7 +269,6 @@ struct CloudFieldOffsets {
   int x{-1};
   int y{-1};
   int z{-1};
-  int intensity{-1};
 };
 
 CloudFieldOffsets parse_pointcloud2_fields(
@@ -131,12 +281,33 @@ CloudFieldOffsets parse_pointcloud2_fields(
       off.y = static_cast<int>(f.offset);
     else if (f.name == "z" && f.datatype == sensor_msgs::msg::PointField::FLOAT32)
       off.z = static_cast<int>(f.offset);
-    else if (f.name == "intensity" &&
-             f.datatype == sensor_msgs::msg::PointField::FLOAT32)
-      off.intensity = static_cast<int>(f.offset);
   }
   return off;
 }
+
+#if defined(__linux__)
+int bind_udp_socket_ros(const std::string& host_ip, std::uint16_t port) {
+  const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0) return -1;
+  int reuse = 1;
+  ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+  int rcvbuf = 4 * 1024 * 1024;
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  if (host_ip.empty() || host_ip == "0.0.0.0") {
+    addr.sin_addr.s_addr = INADDR_ANY;
+  } else {
+    ::inet_pton(AF_INET, host_ip.c_str(), &addr.sin_addr);
+  }
+  if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+    ::close(fd);
+    return -1;
+  }
+  return fd;
+}
+#endif
 
 class K3LioRos2Node : public rclcpp::Node {
  public:
@@ -145,6 +316,10 @@ class K3LioRos2Node : public rclcpp::Node {
         pool_(static_cast<std::size_t>(
             this->declare_parameter<int>("threads", 8))),
         loop_worker_() {
+    input_mode_ = this->declare_parameter<std::string>("input_mode", "ros_topics");
+    lidar_profile_ = this->declare_parameter<std::string>("lidar_profile", "skylandx_c01");
+    udp_host_ = this->declare_parameter<std::string>("udp_host", "192.168.100.150");
+    frame_ms_ = this->declare_parameter<double>("frame_ms", 100.0);
     lidar_topic_ = this->declare_parameter<std::string>("lidar_topic", "/skylandx/lidar");
     imu_topic_ = this->declare_parameter<std::string>("imu_topic", "/skylandx/imu");
     odom_frame_ = this->declare_parameter<std::string>("odom_frame", "odom");
@@ -157,8 +332,37 @@ class K3LioRos2Node : public rclcpp::Node {
     align_gravity_ = this->declare_parameter<bool>("align_gravity", true);
     zupt_ = this->declare_parameter<bool>("zupt", true);
     loop_closure_ = this->declare_parameter<bool>("loop_closure", false);
+    always_publish_cloud_ = this->declare_parameter<bool>("always_publish_cloud", false);
 
-    map_.reserve_blocks(4096U);
+    // Pre-allocate all scratch buffers once (zero per-frame heap churn)
+    map_.reserve_blocks(16384U);
+    raw_pts_.reserve(32768U);
+    src_vox_.reserve(12000U);
+    sx_.reserve(12000U); sy_.reserve(12000U); sz_.reserve(12000U);
+    wx_.reserve(12000U); wy_.reserve(12000U); wz_.reserve(12000U);
+    chunk_res_.reserve(64U);
+    imu_samples_.reserve(16384U);
+
+    // Pre-initialize static ROS 2 message metadata once
+    odom_msg_.header.frame_id = odom_frame_;
+    odom_msg_.child_frame_id = base_frame_;
+    tf_msg_.header.frame_id = odom_frame_;
+    tf_msg_.child_frame_id = base_frame_;
+    out_cloud_.header.frame_id = odom_frame_;
+    out_cloud_.height = 1;
+    out_cloud_.is_bigendian = false;
+    out_cloud_.is_dense = true;
+    out_cloud_.point_step = 12;
+    out_cloud_.fields.resize(3);
+    const char* names[3] = {"x", "y", "z"};
+    for (int i = 0; i < 3; ++i) {
+      out_cloud_.fields[i].name = names[i];
+      out_cloud_.fields[i].offset = static_cast<std::uint32_t>(i * 4);
+      out_cloud_.fields[i].datatype = sensor_msgs::msg::PointField::FLOAT32;
+      out_cloud_.fields[i].count = 1;
+    }
+    out_cloud_.data.reserve(12000U * 12U);
+
     if (loop_closure_) loop_worker_.start();
 
     odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/k3_lio/odom", 10);
@@ -166,18 +370,32 @@ class K3LioRos2Node : public rclcpp::Node {
         "/k3_lio/cloud_registered", 5);
     tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
-    auto qos = rclcpp::SensorDataQoS();
-    imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
-        imu_topic_, qos,
-        std::bind(&K3LioRos2Node::on_imu, this, std::placeholders::_1));
-    lidar_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-        lidar_topic_, qos,
-        std::bind(&K3LioRos2Node::on_lidar, this, std::placeholders::_1));
+    if (input_mode_ == "udp") {
+#if defined(__linux__)
+      udp_running_.store(true);
+      udp_thread_ = std::thread(&K3LioRos2Node::udp_ingest_loop, this);
+      RCLCPP_INFO(this->get_logger(),
+                  "k3_lio_ros2 started (DIRECT-UDP mode): profile=%s host=%s leaf=(%.2f/%.2f m)",
+                  lidar_profile_.c_str(), udp_host_.c_str(), source_leaf_, map_leaf_);
+#endif
+    } else {
+      auto qos = rclcpp::SensorDataQoS();
+      imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+          imu_topic_, qos,
+          std::bind(&K3LioRos2Node::on_imu, this, std::placeholders::_1));
+      lidar_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+          lidar_topic_, qos,
+          std::bind(&K3LioRos2Node::on_lidar, this, std::placeholders::_1));
+      RCLCPP_INFO(this->get_logger(),
+                  "k3_lio_ros2 started (ROS2-TOPICS mode): lidar=%s imu=%s leaf=(%.2f/%.2f m)",
+                  lidar_topic_.c_str(), imu_topic_.c_str(), source_leaf_, map_leaf_);
+    }
+  }
 
-    RCLCPP_INFO(this->get_logger(),
-                "k3_lio_ros2 started: lidar=%s imu=%s leaf=(%.2f/%.2f m) loop_closure=%s",
-                lidar_topic_.c_str(), imu_topic_.c_str(), source_leaf_, map_leaf_,
-                loop_closure_ ? "on" : "off");
+  ~K3LioRos2Node() override {
+    udp_running_.store(false);
+    if (udp_thread_.joinable()) udp_thread_.join();
+    if (loop_closure_) loop_worker_.finish_and_join();
   }
 
  private:
@@ -186,20 +404,29 @@ class K3LioRos2Node : public rclcpp::Node {
            static_cast<std::uint64_t>(t.nanosec);
   }
 
-  void on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
-    const std::uint64_t ts = stamp_to_ns(msg->header.stamp);
+  static builtin_interfaces::msg::Time ns_to_stamp(std::uint64_t ns) {
+    builtin_interfaces::msg::Time t;
+    t.sec = static_cast<std::int32_t>(ns / 1000000000ULL);
+    t.nanosec = static_cast<std::uint32_t>(ns % 1000000000ULL);
+    return t;
+  }
+
+  void push_imu_sample(std::uint64_t ts, const Vec3& gyro, const Vec3& accel) {
     std::lock_guard<std::mutex> lock(imu_mutex_);
     if (imu_samples_.empty() || ts >= imu_samples_.back().timestamp_ns) {
-      imu_samples_.push_back(
-          {ts,
-           {msg->angular_velocity.x, msg->angular_velocity.y,
-            msg->angular_velocity.z},
-           {msg->linear_acceleration.x, msg->linear_acceleration.y,
-            msg->linear_acceleration.z}});
+      imu_samples_.push_back({ts, gyro, accel});
     }
     if (!iekf_.initialized() && imu_samples_.size() >= 40U) {
       iekf_.initialize(imu_samples_, 0.25, 9.80665, align_gravity_, zupt_);
     }
+  }
+
+  void on_imu(const sensor_msgs::msg::Imu::SharedPtr msg) {
+    push_imu_sample(stamp_to_ns(msg->header.stamp),
+                    {msg->angular_velocity.x, msg->angular_velocity.y,
+                     msg->angular_velocity.z},
+                    {msg->linear_acceleration.x, msg->linear_acceleration.y,
+                     msg->linear_acceleration.z});
   }
 
   void on_lidar(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
@@ -207,20 +434,15 @@ class K3LioRos2Node : public rclcpp::Node {
     const CloudFieldOffsets off = parse_pointcloud2_fields(*msg);
     if (off.x < 0 || off.y < 0 || off.z < 0 || msg->point_step == 0U) return;
 
-    const std::uint64_t ts_ns = stamp_to_ns(msg->header.stamp);
     const std::size_t n_pts =
         static_cast<std::size_t>(msg->width) * static_cast<std::size_t>(msg->height);
     const double min_r2 = min_range_ * min_range_;
     const double max_r2 = max_range_ * max_range_;
-
-    // 1. Decode PointCloud2 + voxel-grid downsampling (fast flat hash)
-    const double inv_src_leaf = 1.0 / source_leaf_;
-    src_vox_.clear();
-    src_vox_.reserve(n_pts / 4U + 64U);
-    std::vector<Vec3> raw_pts;
-    raw_pts.reserve(n_pts);
+    raw_pts_.clear();
+    const std::uint8_t* base = msg->data.data();
+    const std::size_t step = msg->point_step;
     for (std::size_t i = 0; i < n_pts; ++i) {
-      const std::uint8_t* p = msg->data.data() + i * msg->point_step;
+      const std::uint8_t* p = base + i * step;
       float fx = 0.0f, fy = 0.0f, fz = 0.0f;
       std::memcpy(&fx, p + off.x, 4);
       std::memcpy(&fy, p + off.y, 4);
@@ -229,36 +451,23 @@ class K3LioRos2Node : public rclcpp::Node {
       const double x = fx, y = fy, z = fz;
       const double r2 = x * x + y * y + z * z;
       if (r2 < min_r2 || r2 > max_r2) continue;
-      raw_pts.push_back({x, y, z});
+      raw_pts_.push_back({x, y, z});
     }
+    const auto t_after_decode = std::chrono::steady_clock::now();
+    const double decode_ms =
+        std::chrono::duration<double, std::milli>(t_after_decode - t_total0).count();
+    process_scan_bare_metal(msg->header.stamp, stamp_to_ns(msg->header.stamp),
+                            n_pts, decode_ms);
+  }
 
-    // Simple deterministic spatial voxel filter via VoxelBlockMap
-    VoxelBlockMap src_grid;
-    src_grid.reserve_blocks(raw_pts.size() / 8U + 32U);
-    for (const auto& pt : raw_pts) {
-      const VoxelKey vk{static_cast<std::int32_t>(std::floor(pt.x * inv_src_leaf)),
-                        static_cast<std::int32_t>(std::floor(pt.y * inv_src_leaf)),
-                        static_cast<std::int32_t>(std::floor(pt.z * inv_src_leaf))};
-      CompactMapVoxel init{};
-      init.mx = static_cast<float>(pt.x);
-      init.my = static_cast<float>(pt.y);
-      init.mz = static_cast<float>(pt.z);
-      init.weight = 1.0f;
-      CompactMapVoxel* ptr = nullptr;
-      if (!src_grid.find_or_insert(vk, init, ptr)) {
-        const float w_old = ptr->weight;
-        const float w_new = w_old + 1.0f;
-        ptr->mx = (ptr->mx * w_old + static_cast<float>(pt.x)) / w_new;
-        ptr->my = (ptr->my * w_old + static_cast<float>(pt.y)) / w_new;
-        ptr->mz = (ptr->mz * w_old + static_cast<float>(pt.z)) / w_new;
-        ptr->weight = w_new;
-      }
-    }
-    src_grid.for_each([&](const VoxelKey&, const CompactMapVoxel& v) {
-      src_vox_.push_back({v.mx, v.my, v.mz});
-    });
-
+  void process_scan_bare_metal(const builtin_interfaces::msg::Time& stamp,
+                               std::uint64_t ts_ns, std::size_t raw_count,
+                               double decode_ms) {
     const auto t_lio0 = std::chrono::steady_clock::now();
+
+    // 1. 8-core lock-free spatial-slab parallel voxelization (zero heap alloc)
+    voxelize_parallel_zero_alloc(raw_pts_, source_leaf_, pool_, vox_scratch_,
+                                 src_vox_);
 
     // 2. IMU ES-IEKF prediction
     Pose pose = prev_pose_;
@@ -271,7 +480,7 @@ class K3LioRos2Node : public rclcpp::Node {
       }
     }
 
-    // 3. Point-to-Plane ICP using k3_lio::VoxelBlockMap + RVV 1.0 kernel
+    // 3. 8-core + RVV 1.0 Point-to-Plane ICP on 4x4x4 VoxelBlockMap (zero alloc)
     const double inv_map_leaf = 1.0 / map_leaf_;
     const double plane_sigma_sq = 0.008 * 0.008;
     int iters = 0;
@@ -279,23 +488,24 @@ class K3LioRos2Node : public rclcpp::Node {
     std::array<std::array<double, 6>, 6> last_h_lidar{};
     if (frames_integrated_ >= 2U && src_vox_.size() >= 12U) {
       const std::size_t ns = src_vox_.size();
-      std::vector<double> sx(ns), sy(ns), sz(ns), wx(ns), wy(ns), wz(ns);
+      sx_.resize(ns); sy_.resize(ns); sz_.resize(ns);
+      wx_.resize(ns); wy_.resize(ns); wz_.resize(ns);
       for (std::size_t i = 0; i < ns; ++i) {
-        sx[i] = src_vox_[i].x;
-        sy[i] = src_vox_[i].y;
-        sz[i] = src_vox_[i].z;
+        sx_[i] = src_vox_[i].x;
+        sy_[i] = src_vox_[i].y;
+        sz_[i] = src_vox_[i].z;
       }
+      constexpr std::size_t kChunk = 256U;
+      const std::size_t n_chunks = (ns + kChunk - 1U) / kChunk;
+      chunk_res_.resize(n_chunks);
+
       for (int it = 0; it < max_iterations_; ++it) {
         ++iters;
         const Mat3 R = rotation_matrix(pose.rotation);
-        transform_chunk_soa(sx.data(), sy.data(), sz.data(), ns, R,
-                            pose.translation, true, wx.data(), wy.data(),
-                            wz.data());
+        transform_chunk_soa(sx_.data(), sy_.data(), sz_.data(), ns, R,
+                            pose.translation, true, wx_.data(), wy_.data(),
+                            wz_.data());
 
-        // Parallel 8-core query + L1-chunked RVV 1.0 Point-to-Plane accumulation
-        constexpr std::size_t kChunk = 256U;
-        const std::size_t n_chunks = (ns + kChunk - 1U) / kChunk;
-        std::vector<P2PChunkResult> chunk_res(n_chunks);
         pool_.run(n_chunks, [&](std::size_t c) {
           const std::size_t beg = c * kChunk;
           const std::size_t end = std::min(ns, beg + kChunk);
@@ -305,7 +515,7 @@ class K3LioRos2Node : public rclcpp::Node {
           alignas(64) double inv_var[kChunk], sw[kChunk];
           std::size_t m = 0;
           for (std::size_t i = beg; i < end; ++i) {
-            const Vec3 wp{wx[i], wy[i], wz[i]};
+            const Vec3 wp{wx_[i], wy_[i], wz_[i]};
             const TargetAggregate agg = query_and_aggregate_p2p(
                 map_, wp, map_leaf_, inv_map_leaf, 15, 1.0e-5);
             if (!agg.valid || agg.selected < 3U) continue;
@@ -320,17 +530,17 @@ class K3LioRos2Node : public rclcpp::Node {
             sw[m] = 1.0;
             ++m;
           }
-          if (m > 0U) {
-            chunk_res[c] = accumulate_p2p_chunk(
-                px, py, pz, mx, my, mz, nx, ny, nz, inv_var, sw, m, 0.0, 5.0,
-                true, true);
-          }
+          chunk_res_[c] = (m > 0U)
+                              ? accumulate_p2p_chunk(
+                                    px, py, pz, mx, my, mz, nx, ny, nz, inv_var,
+                                    sw, m, 0.0, 5.0, true, true)
+                              : P2PChunkResult{};
         }, 1U);
 
         std::array<std::array<double, 6>, 6> H{};
         std::array<double, 6> g{};
         matched = 0;
-        for (const auto& cr : chunk_res) {
+        for (const auto& cr : chunk_res_) {
           matched += cr.valid_count;
           for (int r = 0; r < 6; ++r) {
             g[r] += cr.gradient[r];
@@ -413,78 +623,134 @@ class K3LioRos2Node : public rclcpp::Node {
 
     const auto t_pub0 = std::chrono::steady_clock::now();
 
-    // 5. Publish standard ROS 2 Odometry + TF + registered PointCloud2
+    // 5. Publish standard ROS 2 Odometry + TF (+ lazy PointCloud2 when subscribed)
     const Pose pub_pose =
         loop_closure_ ? pose_compose(loop_worker_.latest_map_from_odom(), pose)
                       : pose;
 
-    nav_msgs::msg::Odometry odom;
-    odom.header.stamp = msg->header.stamp;
-    odom.header.frame_id = odom_frame_;
-    odom.child_frame_id = base_frame_;
-    odom.pose.pose.position.x = pub_pose.translation.x;
-    odom.pose.pose.position.y = pub_pose.translation.y;
-    odom.pose.pose.position.z = pub_pose.translation.z;
-    odom.pose.pose.orientation.w = pub_pose.rotation.w;
-    odom.pose.pose.orientation.x = pub_pose.rotation.x;
-    odom.pose.pose.orientation.y = pub_pose.rotation.y;
-    odom.pose.pose.orientation.z = pub_pose.rotation.z;
-    odom_pub_->publish(odom);
+    odom_msg_.header.stamp = stamp;
+    odom_msg_.pose.pose.position.x = pub_pose.translation.x;
+    odom_msg_.pose.pose.position.y = pub_pose.translation.y;
+    odom_msg_.pose.pose.position.z = pub_pose.translation.z;
+    odom_msg_.pose.pose.orientation.w = pub_pose.rotation.w;
+    odom_msg_.pose.pose.orientation.x = pub_pose.rotation.x;
+    odom_msg_.pose.pose.orientation.y = pub_pose.rotation.y;
+    odom_msg_.pose.pose.orientation.z = pub_pose.rotation.z;
+    odom_pub_->publish(odom_msg_);
 
-    geometry_msgs::msg::TransformStamped tf_msg;
-    tf_msg.header = odom.header;
-    tf_msg.child_frame_id = base_frame_;
-    tf_msg.transform.translation.x = pub_pose.translation.x;
-    tf_msg.transform.translation.y = pub_pose.translation.y;
-    tf_msg.transform.translation.z = pub_pose.translation.z;
-    tf_msg.transform.rotation = odom.pose.pose.orientation;
-    tf_broadcaster_->sendTransform(tf_msg);
+    tf_msg_.header.stamp = stamp;
+    tf_msg_.transform.translation.x = pub_pose.translation.x;
+    tf_msg_.transform.translation.y = pub_pose.translation.y;
+    tf_msg_.transform.translation.z = pub_pose.translation.z;
+    tf_msg_.transform.rotation = odom_msg_.pose.pose.orientation;
+    tf_broadcaster_->sendTransform(tf_msg_);
 
-    sensor_msgs::msg::PointCloud2 out_cloud;
-    out_cloud.header.stamp = msg->header.stamp;
-    out_cloud.header.frame_id = odom_frame_;
-    out_cloud.height = 1;
-    out_cloud.width = static_cast<std::uint32_t>(src_vox_.size());
-    out_cloud.is_bigendian = false;
-    out_cloud.is_dense = true;
-    out_cloud.point_step = 12;
-    out_cloud.row_step = out_cloud.width * 12;
-    out_cloud.fields.resize(3);
-    const char* names[3] = {"x", "y", "z"};
-    for (int i = 0; i < 3; ++i) {
-      out_cloud.fields[i].name = names[i];
-      out_cloud.fields[i].offset = static_cast<std::uint32_t>(i * 4);
-      out_cloud.fields[i].datatype = sensor_msgs::msg::PointField::FLOAT32;
-      out_cloud.fields[i].count = 1;
+    if (always_publish_cloud_ || cloud_pub_->get_subscription_count() > 0U) {
+      out_cloud_.header.stamp = stamp;
+      out_cloud_.width = static_cast<std::uint32_t>(src_vox_.size());
+      out_cloud_.row_step = out_cloud_.width * 12U;
+      out_cloud_.data.resize(src_vox_.size() * 12U);
+      for (std::size_t i = 0; i < src_vox_.size(); ++i) {
+        const Vec3 wp =
+            add(rotate(pub_pose.rotation, src_vox_[i]), pub_pose.translation);
+        const float xyz[3] = {static_cast<float>(wp.x), static_cast<float>(wp.y),
+                              static_cast<float>(wp.z)};
+        std::memcpy(out_cloud_.data.data() + i * 12U, xyz, 12);
+      }
+      cloud_pub_->publish(out_cloud_);
     }
-    out_cloud.data.resize(src_vox_.size() * 12U);
-    for (std::size_t i = 0; i < src_vox_.size(); ++i) {
-      const Vec3 wp =
-          add(rotate(pub_pose.rotation, src_vox_[i]), pub_pose.translation);
-      const float xyz[3] = {static_cast<float>(wp.x), static_cast<float>(wp.y),
-                            static_cast<float>(wp.z)};
-      std::memcpy(out_cloud.data.data() + i * 12U, xyz, 12);
-    }
-    cloud_pub_->publish(out_cloud);
 
     const auto t_end = std::chrono::steady_clock::now();
     const double lio_ms =
         std::chrono::duration<double, std::milli>(t_pub0 - t_lio0).count();
-    const double ros_ms =
-        std::chrono::duration<double, std::milli>(t_end - t_pub0).count() +
-        std::chrono::duration<double, std::milli>(t_lio0 - t_total0).count();
-    const double total_ms =
-        std::chrono::duration<double, std::milli>(t_end - t_total0).count();
+    const double pub_ms =
+        std::chrono::duration<double, std::milli>(t_end - t_pub0).count();
+    const double total_ms = decode_ms + lio_ms + pub_ms;
 
     if (frames_integrated_ % 10U == 0U || frames_integrated_ <= 5U) {
       RCLCPP_INFO(
           this->get_logger(),
-          "frame=%zu raw=%zu src=%zu m=%zu it=%d vox=%zu | lio=%.2fms ros_io=%.2fms total=%.2fms",
-          frames_integrated_, n_pts, src_vox_.size(), matched, iters,
-          map_.size(), lio_ms, ros_ms, total_ms);
+          "frame=%zu raw=%zu src=%zu m=%zu it=%d vox=%zu | lio=%.2fms decode=%.2fms pub=%.2fms total=%.2fms",
+          frames_integrated_, raw_count, src_vox_.size(), matched, iters,
+          map_.size(), lio_ms, decode_ms, pub_ms, total_ms);
     }
   }
 
+#if defined(__linux__)
+  void udp_ingest_loop() {
+    const LidarProfileSpec spec = parse_lidar_profile(lidar_profile_);
+    auto decoder = make_udp_decoder(spec);
+    const int pt_fd = bind_udp_socket_ros(udp_host_, spec.default_point_port);
+    const int imu_fd = bind_udp_socket_ros(udp_host_, spec.default_imu_port);
+    if (pt_fd < 0 || imu_fd < 0) {
+      RCLCPP_ERROR(this->get_logger(), "Failed to bind UDP sockets on %s",
+                   udp_host_.c_str());
+      if (pt_fd >= 0) ::close(pt_fd);
+      if (imu_fd >= 0) ::close(imu_fd);
+      return;
+    }
+    const int max_fd = std::max(pt_fd, imu_fd) + 1;
+    const std::uint64_t frame_dur_ns =
+        static_cast<std::uint64_t>(frame_ms_ * 1.0e6);
+    const double min_r2 = min_range_ * min_range_;
+    const double max_r2 = max_range_ * max_range_;
+    std::array<std::uint8_t, 4096> buf{};
+    std::array<GenericPoint, 256> pts_buf{};
+    std::uint64_t base_ts = 0;
+    std::size_t cur_fidx = 0;
+    bool has_frame = false;
+
+    while (udp_running_.load() && rclcpp::ok()) {
+      fd_set rfds;
+      FD_ZERO(&rfds);
+      FD_SET(pt_fd, &rfds);
+      FD_SET(imu_fd, &rfds);
+      timeval tv{0, 50000};
+      if (::select(max_fd, &rfds, nullptr, nullptr, &tv) <= 0) continue;
+
+      if (FD_ISSET(imu_fd, &rfds)) {
+        const ssize_t n = ::recv(imu_fd, buf.data(), buf.size(), 0);
+        GenericImu im{};
+        if (n > 0 && decoder->decode_imu(buf.data(), static_cast<std::size_t>(n), im)) {
+          push_imu_sample(im.timestamp_ns, im.gyro_rad_s, im.acc_m_s2);
+        }
+      }
+      if (FD_ISSET(pt_fd, &rfds)) {
+        const ssize_t n = ::recv(pt_fd, buf.data(), buf.size(), 0);
+        if (n <= 0) continue;
+        std::uint64_t pkt_ts = 0;
+        const std::size_t cnt = decoder->decode_points(
+            buf.data(), static_cast<std::size_t>(n), pkt_ts, pts_buf.data(),
+            pts_buf.size());
+        if (cnt == 0U) continue;
+        if (base_ts == 0U) base_ts = pkt_ts;
+        if (pkt_ts < base_ts) continue;
+        const std::size_t fidx = static_cast<std::size_t>((pkt_ts - base_ts) / frame_dur_ns);
+        if (has_frame && fidx != cur_fidx && !raw_pts_.empty()) {
+          const std::uint64_t f_ts = base_ts + cur_fidx * frame_dur_ns;
+          process_scan_bare_metal(ns_to_stamp(f_ts), f_ts, raw_pts_.size(), 0.0);
+          raw_pts_.clear();
+        }
+        cur_fidx = fidx;
+        has_frame = true;
+        for (std::size_t i = 0; i < cnt; ++i) {
+          const auto& gp = pts_buf[i];
+          if (gp.x == 0.0 && gp.y == 0.0 && gp.z == 0.0) continue;
+          const double r2 = gp.x * gp.x + gp.y * gp.y + gp.z * gp.z;
+          if (r2 < min_r2 || r2 > max_r2) continue;
+          raw_pts_.push_back({gp.x, gp.y, gp.z});
+        }
+      }
+    }
+    ::close(pt_fd);
+    ::close(imu_fd);
+  }
+#endif
+
+  std::string input_mode_;
+  std::string lidar_profile_;
+  std::string udp_host_;
+  double frame_ms_{100.0};
   std::string lidar_topic_;
   std::string imu_topic_;
   std::string odom_frame_;
@@ -497,18 +763,32 @@ class K3LioRos2Node : public rclcpp::Node {
   bool align_gravity_{true};
   bool zupt_{true};
   bool loop_closure_{false};
+  bool always_publish_cloud_{false};
 
   WorkerPool pool_;
+  ParallelVoxelizerScratch vox_scratch_;
   VoxelBlockMap map_;
   LioIekf iekf_;
   AsyncLoopClosureWorker loop_worker_;
+
+  // Persistent pre-allocated scratch buffers (zero hot-path malloc)
+  std::vector<Vec3> raw_pts_;
   std::vector<Vec3> src_vox_;
+  std::vector<double> sx_, sy_, sz_, wx_, wy_, wz_;
+  std::vector<P2PChunkResult> chunk_res_;
+  nav_msgs::msg::Odometry odom_msg_;
+  geometry_msgs::msg::TransformStamped tf_msg_;
+  sensor_msgs::msg::PointCloud2 out_cloud_;
+
   std::mutex imu_mutex_;
   std::vector<ImuSample> imu_samples_;
   Pose prev_pose_{};
   std::uint64_t prev_ts_ns_{0};
   bool has_prev_{false};
   std::size_t frames_integrated_{0};
+
+  std::atomic<bool> udp_running_{false};
+  std::thread udp_thread_;
 
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_pub_;

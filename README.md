@@ -22,7 +22,7 @@ Measured on **SpacemiT K3** (8× X100, Bianbu 4.0.8 Linux, `g++ 15.2.0`) with **
 | Live UDP stream, 10 s (real radar) | 10 Hz Point-to-Plane ICP | 6 cm | **5.52 ms** (1.59 ms compute) | 2.08 mm drift, 97.9% convergence |
 | Single-core RVV 1.0 kernel, 4,096 pairs | `accumulate_p2p_chunk` (FP64) | — | **147.4 µs** (scalar 702.7 µs) | **4.77×** speedup, max rel error `1.41e-15` |
 | Single-core SE(3) Pose Graph, 60 m 3D loop | 60 keyframes, 7 LM iters | — | **142.2 ms** (background) | **822.8 mm → 0.000 mm** closure (`jac_err=3.19e-10`) |
-| **ROS 2 Jazzy Node** (`live_10s`, 62k voxels) | 10 Hz ES-IEKF + RVV 1.0 over FastRTPS DDS | 6 cm | **8.79 ms** (5.44 ms LIO + 3.35 ms ROS I/O) | **0.74 mm** drift @ 4 s, **67.0 MB** RSS (**11.4× RT**) |
+| **ROS 2 Jazzy Node** (`live_10s`, 62k voxels) | 10 Hz ES-IEKF + RVV 1.0 + 8-core voxelizer | 6 cm | **6.00 ms** (5.77 ms LIO + 0.23 ms ROS I/O) | **0.74 mm** drift @ 4 s, **57.2 MB** RSS (**16.7× RT**) |
 
 - **Memory footprint**: **33.2 MB** peak Max RSS at 6 cm / 81k voxels (0.21% of K3's 16 GB RAM).
 - **K3 X100 hardware probe**: `tools/k3_uarch_probe.cpp` measures L1D/L2/DDR latency & bandwidth, dual-cluster coherency, `futex` vs `Zihintpause` barrier cost, and RVV 1.0 throughput. See [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md).
