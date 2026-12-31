@@ -29,6 +29,7 @@ struct LoopClosureConfig {
   double min_time_gap_s{15.0};
   std::size_t submap_half_window{15};
   double submap_leaf_m{0.20};
+  double fine_submap_leaf_m{0.08};
   double plane_ratio{0.08};
   double plane_sigma_m{0.02};
   double max_rms_m{0.08};
@@ -316,117 +317,136 @@ class LoopClosureManager {
     const auto& cur_pts = keyframes_[cur_idx].local_points;
     if (cur_pts.size() < 30U) return out;
 
-    // Build local submap around cand_idx in world frame
-    VoxelBlockMap submap;
-    submap.reserve_blocks(1024U);
+    // Two-stage Coarse-to-Fine Scan-to-Submap Point-to-Plane ICP:
+    //   Stage 1 (submap_leaf_m, e.g. 0.20 m) pulls in large open-loop drift;
+    //   Stage 2 (fine_submap_leaf_m, e.g. 0.08 m) refines to ~1-2 mm accuracy.
     const std::size_t lo =
         cand_idx > cfg_.submap_half_window ? cand_idx - cfg_.submap_half_window : 0U;
     const std::size_t hi =
         std::min(keyframes_.size() - 1U, cand_idx + cfg_.submap_half_window);
-    const double inv_leaf = 1.0 / cfg_.submap_leaf_m;
     const Mat3 pt_cov = regularize(Mat3{}, 1.0e-4);
-    for (std::size_t k = lo; k <= hi; ++k) {
-      const Pose& kp = keyframes_[k].pose;
-      for (const auto& lp : keyframes_[k].local_points) {
-        const Vec3 wp = add(rotate(kp.rotation, lp), kp.translation);
-        const VoxelKey vk{static_cast<std::int32_t>(std::floor(wp.x * inv_leaf)),
-                          static_cast<std::int32_t>(std::floor(wp.y * inv_leaf)),
-                          static_cast<std::int32_t>(std::floor(wp.z * inv_leaf))};
-        CompactMapVoxel init_vox{};
-        init_vox.mx = static_cast<float>(wp.x);
-        init_vox.my = static_cast<float>(wp.y);
-        init_vox.mz = static_cast<float>(wp.z);
-        init_vox.c00 = static_cast<float>(pt_cov.value[0][0]);
-        init_vox.c11 = static_cast<float>(pt_cov.value[1][1]);
-        init_vox.c22 = static_cast<float>(pt_cov.value[2][2]);
-        init_vox.weight = 1.0f;
-        CompactMapVoxel* vox_ptr = nullptr;
-        if (!submap.find_or_insert(vk, init_vox, vox_ptr)) {
-          auto& vox = *vox_ptr;
-          const double w_old = static_cast<double>(vox.weight);
-          const double w_new = w_old + 1.0;
-          const Vec3 m_old{vox.mx, vox.my, vox.mz};
-          const Vec3 d = subtract(wp, m_old);
-          const Vec3 m_new = add(m_old, scale(d, 1.0 / w_new));
-          const Vec3 d2 = subtract(wp, m_new);
-          vox.c00 = static_cast<float>((vox.c00 * w_old + d.x * d2.x) / w_new);
-          vox.c01 = static_cast<float>((vox.c01 * w_old + d.x * d2.y) / w_new);
-          vox.c02 = static_cast<float>((vox.c02 * w_old + d.x * d2.z) / w_new);
-          vox.c11 = static_cast<float>((vox.c11 * w_old + d.y * d2.y) / w_new);
-          vox.c12 = static_cast<float>((vox.c12 * w_old + d.y * d2.z) / w_new);
-          vox.c22 = static_cast<float>((vox.c22 * w_old + d.z * d2.z) / w_new);
-          vox.mx = static_cast<float>(m_new.x);
-          vox.my = static_cast<float>(m_new.y);
-          vox.mz = static_cast<float>(m_new.z);
-          vox.weight = static_cast<float>(w_new);
-        }
-      }
-    }
 
-    // Point-to-Plane Gauss-Newton ICP
-    Pose pose = init_pose;
-    std::size_t inliers = 0;
-    double sq_err_sum = 0.0;
-    const double sigma_sq = cfg_.plane_sigma_m * cfg_.plane_sigma_m;
-
-    for (std::size_t iter = 0; iter < cfg_.icp_max_iters; ++iter) {
-      std::array<std::array<double, 6>, 6> H{};
-      std::array<double, 6> g{};
-      inliers = 0;
-      sq_err_sum = 0.0;
-
-      for (const auto& lp : cur_pts) {
-        const Vec3 wp = add(rotate(pose.rotation, lp), pose.translation);
-        const TargetAggregate agg = query_and_aggregate_p2p(
-            submap, wp, cfg_.submap_leaf_m, inv_leaf, 15, 1.0e-5);
-        if (!agg.valid || agg.selected < 3U) {
-          continue;
-        }
-        Vec3 normal{};
-        double lambda3 = 0.0;
-        if (!extract_plane_normal_local(agg.covariance, cfg_.plane_ratio, normal,
-                                        lambda3)) {
-          continue;
-        }
-        const Vec3 res = subtract(agg.mean, wp);
-        const double d_perp = dot(normal, res);
-        const double eff_var = std::max(lambda3, sigma_sq);
-        const double maha = (d_perp * d_perp) / eff_var;
-        const double gm = 5.0 / (5.0 + maha);
-        const double w = (gm * gm) / eff_var;
-        const Vec3 rot_lp = rotate(pose.rotation, lp);
-        const Vec3 j_rot = cross(rot_lp, normal);
-        const double J[6] = {j_rot.x, j_rot.y, j_rot.z,
-                             normal.x, normal.y, normal.z};
-        for (int r = 0; r < 6; ++r) {
-          g[r] += w * J[r] * d_perp;
-          for (int c = r; c < 6; ++c) {
-            H[r][c] += w * J[r] * J[c];
+    auto run_icp_stage = [&](double leaf_m, Pose& pose_io, std::size_t max_it,
+                             std::size_t& out_inliers, double& out_rms) -> bool {
+      VoxelBlockMap submap;
+      submap.reserve_blocks(1024U);
+      const double inv_leaf = 1.0 / leaf_m;
+      for (std::size_t k = lo; k <= hi; ++k) {
+        const Pose& kp = keyframes_[k].pose;
+        for (const auto& lp : keyframes_[k].local_points) {
+          const Vec3 wp = add(rotate(kp.rotation, lp), kp.translation);
+          const VoxelKey vk{static_cast<std::int32_t>(std::floor(wp.x * inv_leaf)),
+                            static_cast<std::int32_t>(std::floor(wp.y * inv_leaf)),
+                            static_cast<std::int32_t>(std::floor(wp.z * inv_leaf))};
+          CompactMapVoxel init_vox{};
+          init_vox.mx = static_cast<float>(wp.x);
+          init_vox.my = static_cast<float>(wp.y);
+          init_vox.mz = static_cast<float>(wp.z);
+          init_vox.c00 = static_cast<float>(pt_cov.value[0][0]);
+          init_vox.c11 = static_cast<float>(pt_cov.value[1][1]);
+          init_vox.c22 = static_cast<float>(pt_cov.value[2][2]);
+          init_vox.weight = 1.0f;
+          CompactMapVoxel* vox_ptr = nullptr;
+          if (!submap.find_or_insert(vk, init_vox, vox_ptr)) {
+            auto& vox = *vox_ptr;
+            const double w_old = static_cast<double>(vox.weight);
+            const double w_new = w_old + 1.0;
+            const Vec3 m_old{vox.mx, vox.my, vox.mz};
+            const Vec3 d = subtract(wp, m_old);
+            const Vec3 m_new = add(m_old, scale(d, 1.0 / w_new));
+            const Vec3 d2 = subtract(wp, m_new);
+            vox.c00 = static_cast<float>((vox.c00 * w_old + d.x * d2.x) / w_new);
+            vox.c01 = static_cast<float>((vox.c01 * w_old + d.x * d2.y) / w_new);
+            vox.c02 = static_cast<float>((vox.c02 * w_old + d.x * d2.z) / w_new);
+            vox.c11 = static_cast<float>((vox.c11 * w_old + d.y * d2.y) / w_new);
+            vox.c12 = static_cast<float>((vox.c12 * w_old + d.y * d2.z) / w_new);
+            vox.c22 = static_cast<float>((vox.c22 * w_old + d.z * d2.z) / w_new);
+            vox.mx = static_cast<float>(m_new.x);
+            vox.my = static_cast<float>(m_new.y);
+            vox.mz = static_cast<float>(m_new.z);
+            vox.weight = static_cast<float>(w_new);
           }
         }
-        ++inliers;
-        sq_err_sum += d_perp * d_perp;
       }
 
-      if (inliers < 20U) return out;
-      for (int r = 0; r < 6; ++r) {
-        H[r][r] += 1.0e-4;
-        for (int c = 0; c < r; ++c) H[r][c] = H[c][r];
+      const double sigma_sq = cfg_.plane_sigma_m * cfg_.plane_sigma_m;
+      std::size_t inliers = 0;
+      double sq_err_sum = 0.0;
+      for (std::size_t iter = 0; iter < max_it; ++iter) {
+        std::array<std::array<double, 6>, 6> H{};
+        std::array<double, 6> g{};
+        inliers = 0;
+        sq_err_sum = 0.0;
+
+        for (const auto& lp : cur_pts) {
+          const Vec3 wp = add(rotate(pose_io.rotation, lp), pose_io.translation);
+          const TargetAggregate agg = query_and_aggregate_p2p(
+              submap, wp, leaf_m, inv_leaf, 15, 1.0e-5);
+          if (!agg.valid || agg.selected < 3U) continue;
+          Vec3 normal{};
+          double lambda3 = 0.0;
+          if (!extract_plane_normal_local(agg.covariance, cfg_.plane_ratio,
+                                          normal, lambda3)) {
+            continue;
+          }
+          const Vec3 res = subtract(agg.mean, wp);
+          const double d_perp = dot(normal, res);
+          const double eff_var = std::max(lambda3, sigma_sq);
+          const double maha = (d_perp * d_perp) / eff_var;
+          const double gm = 5.0 / (5.0 + maha);
+          const double w = (gm * gm) / eff_var;
+          const Vec3 rot_lp = rotate(pose_io.rotation, lp);
+          const Vec3 j_rot = cross(rot_lp, normal);
+          const double J[6] = {j_rot.x, j_rot.y, j_rot.z,
+                               normal.x, normal.y, normal.z};
+          for (int r = 0; r < 6; ++r) {
+            g[r] += w * J[r] * d_perp;
+            for (int c = r; c < 6; ++c) H[r][c] += w * J[r] * J[c];
+          }
+          ++inliers;
+          sq_err_sum += d_perp * d_perp;
+        }
+        if (inliers < 20U) return false;
+        for (int r = 0; r < 6; ++r) {
+          H[r][r] += 1.0e-4;
+          for (int c = 0; c < r; ++c) H[r][c] = H[c][r];
+        }
+        std::array<double, 6> step{};
+        if (!solve_6x6(H, g, step)) return false;
+        const Vec3 dphi{step[0], step[1], step[2]};
+        const Vec3 dt{step[3], step[4], step[5]};
+        pose_io.rotation =
+            normalized(multiply(rotation_from_vector(dphi), pose_io.rotation));
+        pose_io.translation = add(pose_io.translation, dt);
+        if (norm(dt) < 1.0e-4 && norm(dphi) < 1.0e-4) break;
       }
-      std::array<double, 6> step{};
-      if (!solve_6x6(H, g, step)) return out;
-      const Vec3 dphi{step[0], step[1], step[2]};
-      const Vec3 dt{step[3], step[4], step[5]};
-      pose.rotation =
-          normalized(multiply(rotation_from_vector(dphi), pose.rotation));
-      pose.translation = add(pose.translation, dt);
-      if (norm(dt) < 1.0e-4 && norm(dphi) < 1.0e-4) break;
+      out_inliers = inliers;
+      out_rms = inliers > 0U ? std::sqrt(sq_err_sum / static_cast<double>(inliers))
+                             : std::numeric_limits<double>::infinity();
+      return true;
+    };
+
+    Pose pose = init_pose;
+    std::size_t inliers = 0;
+    double rms_m = std::numeric_limits<double>::infinity();
+    if (!run_icp_stage(cfg_.submap_leaf_m, pose, cfg_.icp_max_iters, inliers, rms_m)) {
+      return out;
+    }
+    if (cfg_.fine_submap_leaf_m > 0.0 && cfg_.fine_submap_leaf_m < cfg_.submap_leaf_m) {
+      Pose fine_pose = pose;
+      std::size_t fine_inliers = 0;
+      double fine_rms = std::numeric_limits<double>::infinity();
+      if (run_icp_stage(cfg_.fine_submap_leaf_m, fine_pose, 12U, fine_inliers, fine_rms) &&
+          fine_inliers >= 20U && fine_rms <= rms_m * 1.15) {
+        pose = fine_pose;
+        inliers = fine_inliers;
+        rms_m = fine_rms;
+      }
     }
 
     out.inlier_ratio =
         static_cast<double>(inliers) / static_cast<double>(cur_pts.size());
-    out.rms_m = inliers > 0U ? std::sqrt(sq_err_sum / static_cast<double>(inliers))
-                             : std::numeric_limits<double>::infinity();
+    out.rms_m = rms_m;
     out.aligned_pose = pose;
     out.accepted = (out.inlier_ratio >= cfg_.min_inlier_ratio) &&
                    (out.rms_m <= cfg_.max_rms_m);

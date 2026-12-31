@@ -361,3 +361,13 @@
   - `live_10s` 5 Hz 6 cm (`80,983` voxels): Compute P50 **`20.77 ms → 14.66 ms`** (**`13.6×` RT**), `O9` **`6.92 ms → 1.75 ms`** (**`3.95×`**), drift **`0.62 mm`**, Max RSS **`38.6 MB`**.
   - `calib_25s` 10 Hz 8 cm (250 handheld frames): Compute P50 **`2.86 ms → 2.43 ms`** (**`41.2×` RT**), Max RSS **`10.3 MB`**.
   - **Live Real-Sensor UDP (`SkylandX C01`, `192.168.100.200 → 192.168.100.150:56301/56401`, 10 s, 100 frames, 6 cm 10 Hz ES-IEKF + SE(3) deskew + ZUPT)**: Compute P50 **`4.47 ms`** (P95 `5.06 ms`, `O1=1.29 ms`, `O4=2.45 ms`, `O9=0.39 ms`, **`22.4×` RT**), `0` dropped frames (`10.04 s` wall), 10 s drift **`3.63 mm`**, Max RSS **`9.7 MB`** (`9,928 KB`). Note: on K1 `k1x_emac`, `ip link set end0 allmulticast on` ensures initial multicast discovery/stream reception before ARP completes.
+
+## Phase 18 — Sub-Millimeter Standstill Stability, Strict Plane Filtering & Two-Stage Coarse-to-Fine Loop Closure
+
+- **Changes**:
+  - **Strict Plane Thickness Filter** (`include/k3_lio/math_types.hpp`): added `max_plane_rms = 0.055 m` in `extract_plane_normal()` to reject thick corner/edge pseudo-planes.
+  - **Standstill ZUPT Zero-Displacement Lock & Map-Freeze** (`include/k3_lio/es_iekf.hpp`, `src/vgicp_probe.cpp`): when IMU confirms physical standstill (`is_stationary()`), hold pose anchor with a standstill zero-motion prior inside `add_prior_to_system()` (keeping `P_` algebraically consistent in `finish_update()`) and freeze redundant static map integration after 30 frames.
+  - **Two-Stage Coarse-to-Fine Loop-Closure ICP** (`include/k3_lio/loop_closure.hpp`): upgraded `verify_loop_icp()` to run `0.20 m` coarse alignment followed by `0.08 m` fine refinement.
+- **K3 Real-Board Verification (`10/10 ALL PASSED`)**:
+  - `live_10s` (6 cm, 10 Hz ES-IEKF + SE(3) + ZUPT + loop closure): horizontal scatter **`rms_xy = 0.864 mm`**, P50 dropped **`4.63 → 3.55 ms`** (**28.2× real-time**), crisp `60,875` map voxels.
+  - `calib_25s` (25 s handheld 3-axis): **`98.0%` (245/250)**, total iterations dropped `981 → 924`, P50 **`1.52 ms`**.

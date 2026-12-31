@@ -301,7 +301,8 @@ inline Vec3 voxel_center(const VoxelKey& key, double leaf) {
 // Trig-free 6-sweep Rutishauser symmetric 3x3 Jacobi eigendecomposition
 inline bool extract_plane_normal(const Mat3& covariance,
                                  double max_plane_ratio, Vec3& normal,
-                                 double& lambda3) {
+                                 double& lambda3,
+                                 double max_plane_rms = 0.055) {
   double a00 = covariance.value[0][0];
   double a01 = covariance.value[0][1];
   double a02 = covariance.value[0][2];
@@ -353,6 +354,7 @@ inline bool extract_plane_normal(const Mat3& covariance,
   const double l2 = d[i1];
   const double l3 = d[i2];
   if (l2 <= 1.0e-4 || l3 >= max_plane_ratio * l2) return false;
+  if (max_plane_rms > 0.0 && l3 > max_plane_rms * max_plane_rms) return false;
   normal = {v[0][i2], v[1][i2], v[2][i2]};
   const double n_norm = norm(normal);
   if (n_norm <= 1.0e-12) return false;

@@ -2617,13 +2617,18 @@ class Probe {
 
     const auto o9_start = now_ns();
     last_new_voxels_.clear();
-    if (arguments_.point_to_plane) {
-      integrate_map_block_parallel(
-          source, pose, arguments_.map_leaf, block_map_, pool_, o9_scratch_,
-          arguments_.stream_json ? &last_new_voxels_ : nullptr);
-    } else {
-      integrate_map(source, pose, arguments_.map_leaf, map_,
-                    arguments_.stream_json ? &last_new_voxels_ : nullptr);
+    const bool freeze_static_map =
+        arguments_.lio_iekf && arguments_.zupt && iekf_.is_stationary() &&
+        frames_integrated_ >= 30U;
+    if (!freeze_static_map) {
+      if (arguments_.point_to_plane) {
+        integrate_map_block_parallel(
+            source, pose, arguments_.map_leaf, block_map_, pool_, o9_scratch_,
+            arguments_.stream_json ? &last_new_voxels_ : nullptr);
+      } else {
+        integrate_map(source, pose, arguments_.map_leaf, map_,
+                      arguments_.stream_json ? &last_new_voxels_ : nullptr);
+      }
     }
     ++frames_integrated_;
     metrics.stage_ns[9] = now_ns() - o9_start;

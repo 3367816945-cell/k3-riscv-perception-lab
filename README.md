@@ -17,7 +17,7 @@ Measured on **SpacemiT K3** (8× X100 @ 2.0 GHz, Bianbu 4.0.8, `g++ 15.2.0`) and
 | Platform | Workload | Voxel Size | Latency P50 / P95 | Accuracy, Memory & Throughput |
 | --- | --- | ---: | ---: | --- |
 | **K3 (X100)** | Indoor static 10 s, 10 Hz P2P ICP (81k voxels) | 6 cm | **4.25 / 6.97 ms** (P99) | `1.30 mm` drift, `33.2 MB` RSS, **23.3× RT** |
-| **K3 (X100)** | Indoor static 10 s, 10 Hz ES-IEKF (`--deskew-se3`) | 6 cm | **4.63 / 9.33 ms** (P99) | **`0.86 mm`** drift, `33.2 MB` RSS, **21.6× RT** |
+| **K3 (X100)** | Indoor static 10 s, 10 Hz ES-IEKF + SE(3) + ZUPT lock | 6 cm | **3.55 ms** P50 | **`0.86 mm`** XY scatter, `33.2 MB` RSS, **28.2× RT** |
 | **K3 (X100)** | Handheld 3-axis 25 s, 10 Hz ES-IEKF + ZUPT | 8 cm | **1.53 / 4.16 ms** (P99) | **`98.8%`** conv (247/250), **65.4× RT** |
 | **K3 (X100)** | **Native ROS 2 Jazzy Node** (`live_10s`, 62k voxels) | 6 cm | **6.00 ms** (`5.77` LIO + `0.23` ROS) | **`0.74 mm`** drift @ 4 s, `57.2 MB` RSS, **16.7× RT** |
 | **K1 (X60)** | Indoor static 10 s, 10 Hz ES-IEKF (`--deskew-se3`, 81k vox) | 6 cm | **8.48 / 9.39 ms** | **`0.87 mm`** drift, `33.0 MB` RSS, **11.8× RT** |

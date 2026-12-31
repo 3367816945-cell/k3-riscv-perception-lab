@@ -87,6 +87,7 @@ class LioIekf {
   Vec3 accel_bias() const { return ba_; }
   double accel_scale() const { return accel_scale_; }
   std::size_t zupt_triggers() const { return zupt_triggers_; }
+  bool is_stationary() const { return is_stationary_; }
   void set_lever_arm(const Vec3& t_imu_in_lidar) { lever_arm_ = t_imu_in_lidar; }
   Vec3 lever_arm() const { return lever_arm_; }
   void set_velocity_for_test(const Vec3& v) { v_ = v; }
@@ -94,6 +95,8 @@ class LioIekf {
   Pose propagate(std::uint64_t from_ns, std::uint64_t to_ns,
                  const std::vector<ImuSample>& imu_samples) {
     if (!initialized_ || to_ns <= from_ns) return {R_, p_};
+    const Quaternion R_before = R_;
+    const Vec3 p_before = p_;
     auto it = std::lower_bound(
         imu_samples.begin(), imu_samples.end(), from_ns,
         [](const ImuSample& s, std::uint64_t v) { return s.timestamp_ns < v; });
@@ -138,12 +141,18 @@ class LioIekf {
       }
       prev_t = it->timestamp_ns;
     }
-    // Zero-Velocity Update (ZUPT): when IMU indicates physical standstill,
-    // apply Kalman measurement update z = v = 0 to suppress standstill drift.
+    // Zero-Velocity & Zero-Displacement Update (ZUPT): when IMU confirms
+    // physical standstill, zero velocity and hold pose at pre-step anchor
+    // so residual accelerometer/LiDAR noise cannot cause standstill creep.
+    is_stationary_ = false;
     if (zupt_enabled_ && imu_steps >= 5U && max_gyro_norm < 0.03 &&
         max_acc_dev < 0.25) {
       apply_zupt(0.015);
+      R_ = R_before;
+      p_ = p_before;
+      v_ = {};
       ++zupt_triggers_;
+      is_stationary_ = true;
     }
     pred_R_ = R_;
     pred_p_ = p_;
@@ -169,6 +178,13 @@ class LioIekf {
       for (std::size_t c = 0; c < 6; ++c) {
         hessian[r][c] += p66_inv_[r][c];
         gradient[r] += p66_inv_[r][c] * err[c];
+      }
+      if (is_stationary_) {
+        // Standstill zero-motion prior (sigma = 1 mm / 1 mrad) applied ONLY
+        // to the ICP pose solve, keeping P_[0:6,0:6] consistent in finish_update().
+        constexpr double kStaticInfo = 1.0e6;
+        hessian[r][r] += kStaticInfo;
+        gradient[r] += kStaticInfo * err[r];
       }
     }
   }
@@ -369,6 +385,7 @@ class LioIekf {
   bool has_prior_{false};
   bool align_gravity_{false};
   bool zupt_enabled_{false};
+  bool is_stationary_{false};
   std::size_t zupt_triggers_{0U};
   double accel_scale_{9.80665};
   double g_mag_{9.80665};
