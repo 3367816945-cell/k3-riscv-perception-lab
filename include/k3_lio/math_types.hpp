@@ -240,6 +240,14 @@ inline Mat3 multiply_matrix(const Mat3& left, const Mat3& right) {
   return result;
 }
 
+inline Mat3 identity3() {
+  Mat3 m{};
+  m.value[0][0] = 1.0;
+  m.value[1][1] = 1.0;
+  m.value[2][2] = 1.0;
+  return m;
+}
+
 inline Mat3 transpose(const Mat3& input) {
   Mat3 result{};
   for (std::size_t row = 0; row < 3; ++row) {

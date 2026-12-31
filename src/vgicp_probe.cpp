@@ -35,8 +35,10 @@
 #include "livox_lidar_def.h"
 #include "livox_record_format.h"
 
+#include "k3_lio/deskew_se3.hpp"
 #include "k3_lio/es_iekf.hpp"
 #include "k3_lio/lidar_source.hpp"
+#include "k3_lio/loop_closure.hpp"
 #include "k3_lio/math_types.hpp"
 #include "k3_lio/rvv_p2p_kernels.hpp"
 #include "k3_lio/voxel_block_map.hpp"
@@ -61,6 +63,7 @@ struct Frame {
   std::uint64_t end_ns{0};
   std::uint64_t o0_ns{0};
   std::vector<RawPoint> points;
+  std::vector<std::uint32_t> point_offset_ns;
   Pose reference{};
 };
 
@@ -284,6 +287,11 @@ struct Arguments {
   bool lio_iekf{false};
   bool align_gravity{false};
   bool zupt{false};
+  bool deskew_se3{false};
+  bool loop_closure{false};
+  double near_range{0.0};
+  double near_leaf{0.0};
+  Vec3 t_imu_in_lidar{};
   std::filesystem::path calib_path;
   bool constant_velocity{false};
   bool stream_json{false};
@@ -489,6 +497,14 @@ Arguments parse_arguments(int argc, char** argv) {
       args.align_gravity = true;
     } else if (argument == "--zupt") {
       args.zupt = true;
+    } else if (argument == "--deskew-se3") {
+      args.deskew_se3 = true;
+    } else if (argument == "--loop-closure") {
+      args.loop_closure = true;
+    } else if (argument == "--near-range") {
+      args.near_range = std::stod(value());
+    } else if (argument == "--near-leaf") {
+      args.near_leaf = std::stod(value());
     } else if (argument == "--calib") {
       args.calib_path = value();
     } else if (argument == "--stream-json") {
@@ -956,7 +972,9 @@ std::vector<SourceVoxel> voxelize(const Frame& frame, double leaf,
                                   bool use_rvv,
                                   std::uint32_t min_voxel_points = 1U,
                                   double cov_regularization = 1.0e-5,
-                                  FlatAccumulatorMap* scratch_map = nullptr) {
+                                  FlatAccumulatorMap* scratch_map = nullptr,
+                                  double near_range = 0.0,
+                                  double near_leaf = 0.0) {
   FlatAccumulatorMap local_map;
   FlatAccumulatorMap& accumulators = scratch_map ? *scratch_map : local_map;
   accumulators.reset(frame.points.size() / 2U + 1U);
@@ -1023,14 +1041,24 @@ std::vector<SourceVoxel> voxelize(const Frame& frame, double leaf,
 #endif
 
   const double inv_leaf = 1.0 / leaf;
+  const bool use_near_far = (near_range > 0.0 && near_leaf > leaf);
+  const double near_range_sq = near_range * near_range;
+  const double inv_near_leaf = use_near_far ? (1.0 / near_leaf) : inv_leaf;
   for (; point_index < frame.points.size(); ++point_index) {
     const auto& point = frame.points[point_index];
     const double x = point.position.x;
     const double y = point.position.y;
     const double z = point.position.z;
-    const VoxelKey key{static_cast<std::int32_t>(std::floor(x * inv_leaf)),
-                       static_cast<std::int32_t>(std::floor(y * inv_leaf)),
-                       static_cast<std::int32_t>(std::floor(z * inv_leaf))};
+    VoxelKey key{};
+    if (use_near_far && (x * x + y * y + z * z) < near_range_sq) {
+      key = {static_cast<std::int32_t>(std::floor(x * inv_near_leaf)),
+             static_cast<std::int32_t>(std::floor(y * inv_near_leaf)),
+             static_cast<std::int32_t>(std::floor(z * inv_near_leaf)) + (1 << 29)};
+    } else {
+      key = {static_cast<std::int32_t>(std::floor(x * inv_leaf)),
+             static_cast<std::int32_t>(std::floor(y * inv_leaf)),
+             static_cast<std::int32_t>(std::floor(z * inv_leaf))};
+    }
     auto& accumulator = accumulators[key];
     accumulator.sum.x += x;
     accumulator.sum.y += y;
@@ -1112,11 +1140,15 @@ struct ParallelVoxelScratch {
 std::vector<SourceVoxel> voxelize_parallel(
     const Frame& frame, double leaf, WorkerPool& pool,
     std::uint32_t min_voxel_points, double cov_regularization,
-    ParallelVoxelScratch& scratch) {
+    ParallelVoxelScratch& scratch, double near_range = 0.0,
+    double near_leaf = 0.0) {
   constexpr std::size_t kB = ParallelVoxelScratch::kBuckets;
   const std::size_t n_pts = frame.points.size();
   if (n_pts == 0U) return {};
   const double inv_leaf = 1.0 / leaf;
+  const bool use_near_far = (near_range > 0.0 && near_leaf > leaf);
+  const double near_range_sq = near_range * near_range;
+  const double inv_near_leaf = use_near_far ? (1.0 / near_leaf) : inv_leaf;
   const std::size_t per_worker = (n_pts + kB - 1U) / kB;
 
   // Stage 1: parallel key computation & hash-partitioning into disjoint buckets
@@ -1130,9 +1162,16 @@ std::vector<SourceVoxel> voxelize_parallel(
     const std::size_t end = std::min(n_pts, begin + per_worker);
     for (std::size_t idx = begin; idx < end; ++idx) {
       const Vec3& p = frame.points[idx].position;
-      const VoxelKey key{static_cast<std::int32_t>(std::floor(p.x * inv_leaf)),
-                         static_cast<std::int32_t>(std::floor(p.y * inv_leaf)),
-                         static_cast<std::int32_t>(std::floor(p.z * inv_leaf))};
+      VoxelKey key{};
+      if (use_near_far && (p.x * p.x + p.y * p.y + p.z * p.z) < near_range_sq) {
+        key = {static_cast<std::int32_t>(std::floor(p.x * inv_near_leaf)),
+               static_cast<std::int32_t>(std::floor(p.y * inv_near_leaf)),
+               static_cast<std::int32_t>(std::floor(p.z * inv_near_leaf)) + (1 << 29)};
+      } else {
+        key = {static_cast<std::int32_t>(std::floor(p.x * inv_leaf)),
+               static_cast<std::int32_t>(std::floor(p.y * inv_leaf)),
+               static_cast<std::int32_t>(std::floor(p.z * inv_leaf))};
+      }
       // Spatial-slab partitioning preserves 3D spatial locality for O4/O9 cache reuse
       // while keeping bucket key spaces strictly disjoint (lock-free).
       const std::size_t b =
@@ -1812,22 +1851,11 @@ class Probe {
     metrics.stage_ns[0] = frame.o0_ns;
     metrics.logical_bytes[0] = frame.points.size() * 16U;
 
-    const auto o1_start = now_ns();
-    const auto source =
-        (arguments_.point_to_plane && arguments_.threads > 1)
-            ? voxelize_parallel(frame, arguments_.source_leaf, pool_,
-                                arguments_.min_voxel_points,
-                                arguments_.cov_regularization,
-                                o1_parallel_scratch_)
-            : voxelize(frame, arguments_.source_leaf, arguments_.rvv_o1,
-                       arguments_.min_voxel_points,
-                       arguments_.cov_regularization, &o1_scratch_);
-    metrics.source_voxels = source.size();
-    metrics.stage_ns[1] = now_ns() - o1_start;
-    metrics.logical_bytes[1] =
-        frame.points.size() * 16U + source.size() * 40U;
-
     Pose pose{};
+    const std::uint64_t ref_ts_ns =
+        (arguments_.deskew_se3 && arguments_.lio_iekf && frame.end_ns > frame.start_ns)
+            ? frame.end_ns
+            : frame.start_ns;
     if (!has_previous_pose_ && arguments_.lio_iekf && iekf_.initialized() &&
         arguments_.align_gravity) {
       pose = iekf_.initial_pose();
@@ -1835,7 +1863,32 @@ class Probe {
     if (has_previous_pose_) {
       pose = previous_pose_;
       if (arguments_.lio_iekf && iekf_.initialized()) {
-        pose = iekf_.propagate(previous_frame_start_ns_, frame.start_ns,
+        if (arguments_.deskew_se3 &&
+            frame.point_offset_ns.size() == frame.points.size() &&
+            frame.end_ns > frame.start_ns) {
+          // Record exact SE(3) IMU trajectory over [prev_end, cur_end] BEFORE
+          // iekf_.propagate updates (R, p, v) to cur_end, matching FAST-LIO2
+          // backward-propagation deskew to frame.end_ns (zero phase-lag oscillation).
+          const auto deskew_t0 = now_ns();
+          k3_lio::propagate_imu_trajectory_se3(
+              previous_frame_start_ns_, frame.end_ns, pose.rotation,
+              pose.translation, iekf_.velocity(), iekf_.gyro_bias(),
+              iekf_.accel_bias(), iekf_.gravity(), iekf_.accel_scale(),
+              imu_samples_, se3_traj_);
+          const Quaternion R_end = se3_traj_.back().R;
+          const Vec3 p_end = se3_traj_.back().p;
+          const k3_lio::LidarImuExtrinsic ext{
+              identity3(), scale(arguments_.t_imu_in_lidar, -1.0)};
+          pool_.run(frame.points.size(), [&](std::size_t idx) {
+            const std::uint64_t pt_ts =
+                frame.start_ns +
+                static_cast<std::uint64_t>(frame.point_offset_ns[idx]);
+            frame.points[idx].position = k3_lio::deskew_point_se3(
+                frame.points[idx].position, pt_ts, se3_traj_, R_end, p_end, ext);
+          }, 64U);
+          metrics.stage_ns[0] += now_ns() - deskew_t0;
+        }
+        pose = iekf_.propagate(previous_frame_start_ns_, ref_ts_ns,
                                imu_samples_);
       } else if (arguments_.constant_velocity && has_velocity_delta_) {
         pose.rotation = normalized(
@@ -1849,6 +1902,23 @@ class Probe {
         pose.rotation = normalized(multiply(previous_pose_.rotation, delta_imu));
       }
     }
+
+    const auto o1_start = now_ns();
+    const auto source =
+        (arguments_.point_to_plane && arguments_.threads > 1)
+            ? voxelize_parallel(frame, arguments_.source_leaf, pool_,
+                                arguments_.min_voxel_points,
+                                arguments_.cov_regularization,
+                                o1_parallel_scratch_, arguments_.near_range,
+                                arguments_.near_leaf)
+            : voxelize(frame, arguments_.source_leaf, arguments_.rvv_o1,
+                       arguments_.min_voxel_points,
+                       arguments_.cov_regularization, &o1_scratch_,
+                       arguments_.near_range, arguments_.near_leaf);
+    metrics.source_voxels = source.size();
+    metrics.stage_ns[1] = now_ns() - o1_start;
+    metrics.logical_bytes[1] =
+        frame.points.size() * 16U + source.size() * 40U;
     const Pose initial_pose = pose;
     const Quaternion imu_predicted_rot = pose.rotation;
     const double imu_rot_inv_var =
@@ -2344,6 +2414,18 @@ class Probe {
     metrics.logical_bytes[9] += source.size() * 80U;
     metrics.target_voxels = map_size();
 
+    if (arguments_.loop_closure && loop_manager_.should_add_keyframe(pose)) {
+      std::vector<Vec3> kf_pts;
+      kf_pts.reserve(source.size());
+      for (const auto& sv : source) kf_pts.push_back(sv.mean);
+      Pose corrected = pose;
+      if (loop_manager_.add_keyframe_and_check_loop(
+              frame.start_ns, pose, std::move(kf_pts), corrected)) {
+        pose = corrected;
+        metrics.pose = pose;
+      }
+    }
+
     if (has_previous_pose_ && frames_integrated_ > arguments_.init_frames) {
       const Quaternion prev_conj = conjugate(previous_pose_.rotation);
       velocity_delta_rot_ = normalized(multiply(prev_conj, pose.rotation));
@@ -2357,7 +2439,7 @@ class Probe {
       }
     }
     previous_pose_ = pose;
-    previous_frame_start_ns_ = frame.start_ns;
+    previous_frame_start_ns_ = ref_ts_ns;
     has_previous_pose_ = true;
     previous_imu_rot_ = frame.reference.rotation;
     has_previous_imu_rot_ = true;
@@ -2414,6 +2496,8 @@ class Probe {
   FlatAccumulatorMap o1_scratch_;
   ParallelVoxelScratch o1_parallel_scratch_;
   LioIekf iekf_;
+  std::vector<k3_lio::Se3PoseSample> se3_traj_;
+  k3_lio::LoopClosureManager loop_manager_;
   std::size_t frames_integrated_{0};
   Pose previous_pose_{};
   std::uint64_t previous_frame_start_ns_{0};
@@ -2807,6 +2891,7 @@ int run_live_udp(const Arguments& args) {
                                    static_cast<double>(frame_duration_ns))) {
       ++skipped_partial_frames;
       frame.points.clear();
+      frame.point_offset_ns.clear();
       frame.index = 0;
       frame.start_ns = 0;
       frame.end_ns = 0;
@@ -3066,8 +3151,12 @@ void decode_and_deskew_packet_fast(
 
 int main(int argc, char** argv) {
   try {
-    const Arguments args = parse_arguments(argc, argv);
+    Arguments args = parse_arguments(argc, argv);
     std::filesystem::create_directories(args.output);
+    const ImuCalibration calib = load_imu_calibration(args.calib_path);
+    if (calib.loaded) {
+      args.t_imu_in_lidar = calib.t_imu_in_lidar;
+    }
     if (!args.live_udp_host.empty()) {
 #if defined(__linux__)
       return run_live_udp(args);
@@ -3075,7 +3164,6 @@ int main(int argc, char** argv) {
       throw std::runtime_error("--live-udp is only supported on Linux / K3");
 #endif
     }
-    const ImuCalibration calib = load_imu_calibration(args.calib_path);
     const auto imu_samples = load_imu(args.imu, calib);
     if (imu_samples.empty()) throw std::runtime_error("IMU stream is empty");
     const bool subtract_gyro_bias = args.estimate_gyro_bias_s > 0.0;
@@ -3140,6 +3228,7 @@ int main(int argc, char** argv) {
                   << " dr_deg=" << metrics.rotation_deg << '\n';
       }
       frame.points.clear();
+      frame.point_offset_ns.clear();
       frame.index = 0;
       frame.start_ns = 0;
       frame.end_ns = 0;
@@ -3207,7 +3296,8 @@ int main(int argc, char** argv) {
           payload.data());
       const double min_range_sq = args.min_range * args.min_range;
       const double max_range_sq = args.max_range * args.max_range;
-      const bool fast_deskew = args.deskew && (args.point_to_plane || args.high_precision);
+      const bool fast_deskew =
+          args.deskew && !args.deskew_se3 && (args.point_to_plane || args.high_precision);
       const Quaternion ref_conj = conjugate(frame.reference.rotation);
       const Quaternion rel_start =
           fast_deskew ? normalized(multiply(ref_conj, packet_start_orientation))
@@ -3238,7 +3328,16 @@ int main(int argc, char** argv) {
               continue;
             }
           }
-          if (args.deskew) {
+          if (args.deskew_se3) {
+            const std::uint64_t pt_ts =
+                record.sensor_timestamp_ns +
+                static_cast<std::uint64_t>(point_interval_ns * index);
+            const std::uint32_t off =
+                pt_ts >= frame.start_ns
+                    ? static_cast<std::uint32_t>(pt_ts - frame.start_ns)
+                    : 0U;
+            frame.point_offset_ns.push_back(off);
+          } else if (args.deskew) {
             const double fraction =
                 record.dot_num > 1U
                     ? static_cast<double>(index) /

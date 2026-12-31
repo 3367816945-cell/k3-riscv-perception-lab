@@ -17,10 +17,11 @@ Measured on **SpacemiT K3** (8× X100, Bianbu 4.0.8 Linux, `g++ 15.2.0`) with **
 | Workload | Mode | Voxel Size | Latency P50 / P99 | Accuracy & Throughput |
 | --- | --- | ---: | ---: | --- |
 | Indoor static, 10 s (81,211 voxels) | 10 Hz Point-to-Plane ICP | 6 cm | **4.25 / 6.97 ms** | 1.30 mm drift, **23.3× real-time** |
-| Indoor static, 10 s (81,215 voxels) | 10 Hz 18-DoF ES-IEKF | 6 cm | **4.39 / 7.94 ms** | 1.34 mm drift, **22.1× real-time** |
-| Handheld 3-axis motion, 25 s (5,990 voxels) | 10 Hz ES-IEKF + gravity align + ZUPT | 8 cm | **1.50 / 4.22 ms** | **98.4%** convergence (243/247), **66.7× real-time** |
+| Indoor static, 10 s (80,967 voxels) | 10 Hz 18-DoF ES-IEKF (`--deskew-se3`) | 6 cm | **4.63 / 9.33 ms** | **0.86 mm** drift, **21.6× real-time** |
+| Handheld 3-axis motion, 25 s (5,929 voxels) | 10 Hz ES-IEKF + SE(3) deskew + ZUPT | 8 cm | **1.53 / 4.16 ms** | **98.8%** convergence (247/250), **65.4× real-time** |
 | Live UDP stream, 10 s (real radar) | 10 Hz Point-to-Plane ICP | 6 cm | **5.52 ms** (1.59 ms compute) | 2.08 mm drift, 97.9% convergence |
-| Single-core RVV 1.0 kernel, 4,096 pairs | `accumulate_p2p_chunk` (FP64) | — | **145.6 µs** (scalar 706.3 µs) | **4.85×** speedup, max rel error `1.41e-15` |
+| Single-core RVV 1.0 kernel, 4,096 pairs | `accumulate_p2p_chunk` (FP64) | — | **147.4 µs** (scalar 702.7 µs) | **4.77×** speedup, max rel error `1.41e-15` |
+| Single-core SE(3) Pose Graph, 60 m 3D loop | 60 keyframes, 7 LM iters | — | **142.2 ms** (background) | **822.8 mm → 0.000 mm** closure (`jac_err=3.19e-10`) |
 
 - **Memory footprint**: **33.2 MB** peak Max RSS at 6 cm / 81k voxels (0.21% of K3's 16 GB RAM).
 - **K3 X100 hardware probe**: `tools/k3_uarch_probe.cpp` measures L1D/L2/DDR latency & bandwidth, dual-cluster coherency, `futex` vs `Zihintpause` barrier cost, and RVV 1.0 throughput. See [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md).
@@ -101,7 +102,7 @@ ctest --test-dir build --output-on-failure
 
 | Path | Description |
 | --- | --- |
-| `include/k3_lio/` | 6 zero-dependency C++17 headers: `lidar_source.hpp`, `voxel_block_map.hpp`, `rvv_p2p_kernels.hpp`, `zihintpause_pool.hpp`, `es_iekf.hpp`, `math_types.hpp` |
+| `include/k3_lio/` | 9 zero-dependency C++17 headers: `lidar_source.hpp`, `deskew_se3.hpp`, `pose_graph_se3.hpp`, `loop_closure.hpp`, `voxel_block_map.hpp`, `rvv_p2p_kernels.hpp`, `zihintpause_pool.hpp`, `es_iekf.hpp`, `math_types.hpp` |
 | `src/` | CLI and live UDP engine (`vgicp_probe.cpp`), deskew, obstacle segmentation |
 | `tools/` | RVV kernel & adapter test suite (`rvv_kernel_bench.cpp`), K3 X100 silicon probe (`k3_uarch_probe.cpp`), hand-eye calibrator |
 | `demo_web/` | Zero-dependency Python HTTP/SSE server and WebGL2 point-cloud viewer |

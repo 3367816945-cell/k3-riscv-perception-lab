@@ -10,8 +10,11 @@
 #include <unordered_map>
 #include <vector>
 
+#include "k3_lio/deskew_se3.hpp"
 #include "k3_lio/es_iekf.hpp"
 #include "k3_lio/lidar_source.hpp"
+#include "k3_lio/loop_closure.hpp"
+#include "k3_lio/pose_graph_se3.hpp"
 #include "k3_lio/math_types.hpp"
 #include "k3_lio/rvv_p2p_kernels.hpp"
 #include "k3_lio/voxel_block_map.hpp"
@@ -324,6 +327,267 @@ bool test_lidar_source_adapters() {
   return ok;
 }
 
+bool test_se3_deskew_lever_arm_exactness() {
+  using namespace k3_lio;
+  // Exact SkylandX C01 lever arm + non-trivial 15 deg yaw + 5 deg pitch extrinsic
+  const Quaternion q_imu_to_lidar =
+      normalized(multiply(rotation_from_vector({0.0, 0.0, 15.0 * kPi / 180.0}),
+                          rotation_from_vector({0.0, 5.0 * kPi / 180.0, 0.0})));
+  const Mat3 R_imu_to_lidar = rotation_matrix(q_imu_to_lidar);
+  const Vec3 t_imu_in_lidar{0.01890, 0.02464, -0.05350};
+  const LidarImuExtrinsic ext =
+      extrinsic_from_imu_in_lidar(R_imu_to_lidar, t_imu_in_lidar);
+  const LidarImuExtrinsic ext_wrong_sign{
+      ext.R_lidar_to_imu, scale(ext.t_lidar_in_imu, -1.0)};
+
+  // Constant-angular-velocity + constant-world-acceleration SE(3) motion over 100 ms
+  const std::uint64_t t0 = 1000000000ULL;
+  const std::uint64_t t1 = 1100000000ULL;
+  const Quaternion R0 = rotation_from_vector({0.1, -0.2, 0.3});
+  const Vec3 p0{1.0, -0.5, 0.8};
+  const Vec3 v0{2.0, -1.0, 0.5};
+  const Vec3 a_world{1.5, 0.8, -0.3};
+  const Vec3 omega{0.8, -0.6, 1.2};
+
+  // Single exact analytical knot covers [t0, t1] with exact quadratic p(t) & Exp(omega*dt)
+  std::vector<Se3PoseSample> traj;
+  traj.push_back({t0, R0, p0, v0, a_world, omega});
+  const double dt_full = 0.1;
+  const Quaternion R1 = normalized(multiply(R0, rotation_from_vector(scale(omega, dt_full))));
+  const Vec3 p1 = add(p0, add(scale(v0, dt_full), scale(a_world, 0.5 * dt_full * dt_full)));
+  const Vec3 v1 = add(v0, scale(a_world, dt_full));
+  traj.push_back({t1, R1, p1, v1, a_world, omega});
+
+  // Ground-truth world points on 3 orthogonal planes (x=5, y=5, z=0)
+  double max_err_exact = 0.0;
+  double max_err_wrong_sign = 0.0;
+  double max_err_rot_only = 0.0;
+  const Mat3 R_LI = transpose(ext.R_lidar_to_imu);
+  for (int i = 0; i < 300; ++i) {
+    const double frac = static_cast<double>(i) / 299.0;
+    const std::uint64_t ts = t0 + static_cast<std::uint64_t>(frac * 1.0e8);
+    const double dt = static_cast<double>(ts - t0) * 1.0e-9;
+    const Quaternion R_j = normalized(multiply(R0, rotation_from_vector(scale(omega, dt))));
+    const Vec3 p_j = add(p0, add(scale(v0, dt), scale(a_world, 0.5 * dt * dt)));
+
+    Vec3 p_w{};
+    if (i % 3 == 0) p_w = {5.0, -2.0 + 0.04 * i, 0.5 + 0.01 * i};
+    else if (i % 3 == 1) p_w = {-1.0 + 0.03 * i, 5.0, 0.2 + 0.015 * i};
+    else p_w = {-2.0 + 0.03 * i, -1.0 + 0.02 * i, 0.0};
+
+    // Forward measurement into moving LiDAR frame L(t_j):
+    // p_I(t_j) = R_j^T * (p_w - p_j)
+    // p_L(t_j) = R_IL^T * (p_I(t_j) - t_IL)
+    const Vec3 p_I_j = rotate(conjugate(R_j), subtract(p_w, p_j));
+    const Vec3 p_L_j = mat3_vec(R_LI, subtract(p_I_j, ext.t_lidar_in_imu));
+
+    // Undistort to scan start t0
+    const Vec3 p_L_0 = deskew_point_se3(p_L_j, ts, traj, R0, p0, ext);
+    const Vec3 p_w_rec = add(rotate(R0, add(mat3_vec(ext.R_lidar_to_imu, p_L_0), ext.t_lidar_in_imu)), p0);
+    max_err_exact = std::max(max_err_exact, norm(subtract(p_w_rec, p_w)));
+
+    // Verify wrong lever-arm sign produces large detectable error
+    const Vec3 p_L_wrong = deskew_point_se3(p_L_j, ts, traj, R0, p0, ext_wrong_sign);
+    const Vec3 p_w_wrong = add(rotate(R0, add(mat3_vec(ext.R_lidar_to_imu, p_L_wrong), ext.t_lidar_in_imu)), p0);
+    max_err_wrong_sign = std::max(max_err_wrong_sign, norm(subtract(p_w_wrong, p_w)));
+
+    // Compare against naive rotation-only deskew (no translation, no lever arm)
+    const Quaternion R_rel = normalized(multiply(conjugate(R0), R_j));
+    const Vec3 p_L_rot = rotate(R_rel, p_L_j);
+    const Vec3 p_w_rot = add(rotate(R0, add(mat3_vec(ext.R_lidar_to_imu, p_L_rot), ext.t_lidar_in_imu)), p0);
+    max_err_rot_only = std::max(max_err_rot_only, norm(subtract(p_w_rot, p_w)));
+  }
+
+  const bool ok = (max_err_exact < 1.0e-12) &&
+                  (max_err_wrong_sign > 0.010) &&
+                  (max_err_rot_only > 0.050);
+  std::printf("[%-4s] SE(3) Deskew + 6.2cm Lever Arm: exact_err=%.2e m | wrong_sign=%.1f mm | rot_only=%.1f mm\n",
+              ok ? "PASS" : "FAIL", max_err_exact,
+              max_err_wrong_sign * 1000.0, max_err_rot_only * 1000.0);
+  return ok;
+}
+
+bool test_se3_pose_graph_60m_loop() {
+  using namespace k3_lio;
+  // 1. Verify analytical 6x6 Jacobians Ji, Jj against central finite differences
+  const Pose Ti{rotation_from_vector({0.15, -0.25, 0.40}), {1.2, -0.8, 0.5}};
+  const Pose Tj{rotation_from_vector({-0.10, 0.30, 0.85}), {2.7, 0.9, 1.4}};
+  const Pose Zij{rotation_from_vector({-0.20, 0.45, 0.35}), {1.1, 1.5, 0.8}};
+  std::array<double, 6> e0{};
+  std::array<std::array<double, 6>, 6> Ji{}, Jj{};
+  compute_se3_edge_error_and_jacobians(Ti, Tj, Zij, e0, Ji, Jj);
+
+  const double eps = 1.0e-6;
+  double max_jac_err = 0.0;
+  for (std::size_t col = 0; col < 6; ++col) {
+    std::array<double, 6> dp{}, dm{};
+    dp[col] = eps;
+    dm[col] = -eps;
+    std::array<double, 6> ep{}, em{};
+    std::array<std::array<double, 6>, 6> dummy1{}, dummy2{};
+
+    compute_se3_edge_error_and_jacobians(pose_retract(Ti, dp), Tj, Zij, ep, dummy1, dummy2);
+    compute_se3_edge_error_and_jacobians(pose_retract(Ti, dm), Tj, Zij, em, dummy1, dummy2);
+    for (std::size_t row = 0; row < 6; ++row) {
+      const double fd = (ep[row] - em[row]) / (2.0 * eps);
+      max_jac_err = std::max(max_jac_err, std::abs(fd - Ji[row][col]));
+    }
+
+    compute_se3_edge_error_and_jacobians(Ti, pose_retract(Tj, dp), Zij, ep, dummy1, dummy2);
+    compute_se3_edge_error_and_jacobians(Ti, pose_retract(Tj, dm), Zij, em, dummy1, dummy2);
+    for (std::size_t row = 0; row < 6; ++row) {
+      const double fd = (ep[row] - em[row]) / (2.0 * eps);
+      max_jac_err = std::max(max_jac_err, std::abs(fd - Jj[row][col]));
+    }
+  }
+
+  // 2. Synthetic 60m 3D multi-floor closed loop (60 keyframes, 1 m/step)
+  // Inject per-step systematic drift -> ~500 mm translation + 5 deg yaw drift at return
+  constexpr std::size_t kN = 60;
+  std::vector<Pose> gt(kN);
+  const double radius = 60.0 / (2.0 * kPi);
+  for (std::size_t i = 0; i < kN; ++i) {
+    const double ang = 2.0 * kPi * static_cast<double>(i) / static_cast<double>(kN);
+    const double z = 1.5 * (1.0 - std::cos(ang));  // goes up 3.0 m (2nd floor) and returns
+    gt[i].translation = {radius * (std::cos(ang) - 1.0), radius * std::sin(ang), z};
+    gt[i].rotation = rotation_from_vector({0.0, 0.0, ang});
+  }
+
+  PoseGraphSE3 graph;
+  const Pose drift_step{
+      rotation_from_vector({0.0002, -0.0001, (5.0 * kPi / 180.0) / static_cast<double>(kN)}),
+      {0.008, -0.004, 0.003}};
+  Pose cur{};
+  graph.add_node(cur);
+  for (std::size_t i = 1; i < kN; ++i) {
+    const Pose rel_gt = pose_compose(pose_inverse(gt[i - 1]), gt[i]);
+    const Pose rel_noisy = pose_compose(rel_gt, drift_step);
+    cur = pose_compose(cur, rel_noisy);
+    graph.add_node(cur);
+    PoseGraphEdge e;
+    e.from = i - 1;
+    e.to = i;
+    e.measurement = rel_noisy;
+    e.info_diag = {200.0, 200.0, 200.0, 100.0, 100.0, 100.0};
+    e.is_loop = false;
+    graph.add_edge(e);
+  }
+  // Measure raw open-loop closure error between node (kN-1) and true loop return to node 0
+  const Pose true_loop_rel = pose_compose(pose_inverse(gt[kN - 1]), gt[0]);
+  const Pose before_end = pose_compose(graph.nodes()[kN - 1], true_loop_rel);
+  const double err_before_mm = norm(before_end.translation) * 1000.0;
+
+  // Add loop-closure edge (kN-1 -> 0) with strong geometric ICP weight
+  PoseGraphEdge loop_edge;
+  loop_edge.from = kN - 1;
+  loop_edge.to = 0;
+  loop_edge.measurement = true_loop_rel;
+  loop_edge.info_diag = {20000.0, 20000.0, 20000.0, 20000.0, 20000.0, 20000.0};
+  loop_edge.is_loop = true;
+  graph.add_edge(loop_edge);
+
+  const auto opt_t0 = std::chrono::steady_clock::now();
+  const auto res = graph.optimize(25U, 0.0);
+  const double opt_ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - opt_t0)
+                            .count();
+
+  const Pose after_end = pose_compose(graph.nodes()[kN - 1], true_loop_rel);
+  const double err_after_mm = norm(after_end.translation) * 1000.0;
+  const bool ok = (max_jac_err < 1.0e-7) && res.converged &&
+                  (err_before_mm > 300.0) && (err_after_mm < 2.0);
+  std::printf("[%-4s] SE(3) Pose Graph (60m 3D loop): jac_err=%.2e | before=%.1f mm -> after=%.3f mm | iters=%zu (%.2f ms)\n",
+              ok ? "PASS" : "FAIL", max_jac_err, err_before_mm, err_after_mm,
+              res.iterations, opt_ms);
+  return ok;
+}
+
+bool test_loop_closure_scan_to_submap() {
+  using namespace k3_lio;
+  // Synthetic 3D corridor room (4 walls + floor + ceiling)
+  // Robot travels 25 keyframes around a 20m loop with 150 mm + 2 deg drift
+  // and returns to the start; LoopClosureManager must detect, align via
+  // Point-to-Plane ICP against historical submap, and close to < 5 mm.
+  std::vector<Vec3> room_world;
+  for (int ix = -24; ix <= 24; ++ix) {
+    for (int iy = -24; iy <= 24; ++iy) {
+      const double x = ix * 0.25;
+      const double y = iy * 0.25;
+      room_world.push_back({x, y, 0.0});
+      room_world.push_back({x, y, 3.0});
+    }
+  }
+  for (int iz = 1; iz <= 11; ++iz) {
+    const double z = iz * 0.25;
+    for (int i = -24; i <= 24; ++i) {
+      const double c = i * 0.25;
+      room_world.push_back({6.0, c, z});
+      room_world.push_back({-6.0, c, z});
+      room_world.push_back({c, 6.0, z});
+      room_world.push_back({c, -6.0, z});
+    }
+  }
+
+  auto make_scan = [&](const Pose& true_pose) {
+    std::vector<Vec3> pts;
+    pts.reserve(1200U);
+    const Pose inv = pose_inverse(true_pose);
+    for (std::size_t i = 0; i < room_world.size(); i += 3U) {
+      const Vec3 lp = add(rotate(inv.rotation, room_world[i]), inv.translation);
+      if (norm(lp) < 9.0) pts.push_back(lp);
+    }
+    return pts;
+  };
+
+  LoopClosureConfig cfg;
+  cfg.keyframe_dist_m = 0.3;
+  cfg.min_index_gap = 45;
+  cfg.min_time_gap_s = 10.0;
+  cfg.search_radius_m = 3.0;
+  cfg.submap_half_window = 2;
+  cfg.submap_leaf_m = 0.30;
+  cfg.max_rms_m = 0.05;
+  cfg.min_inlier_ratio = 0.50;
+  LoopClosureManager mgr(cfg);
+
+  constexpr std::size_t kSteps = 61;
+  const double R = 2.0;
+  Pose odom_cur{};
+  double closure_before_mm = 0.0;
+  double closure_after_mm = 999.0;
+  bool loop_fired = false;
+  LoopVerificationResult diag{};
+
+  for (std::size_t i = 0; i < kSteps; ++i) {
+    const double ang = 2.0 * kPi * static_cast<double>(i) / static_cast<double>(kSteps - 1);
+    const Pose gt{rotation_from_vector({0.0, 0.0, ang}),
+                  {R * (std::cos(ang) - 1.0), R * std::sin(ang), 0.0}};
+    if (i > 0) {
+      const double prev_ang = 2.0 * kPi * static_cast<double>(i - 1) / static_cast<double>(kSteps - 1);
+      const Pose prev_gt{rotation_from_vector({0.0, 0.0, prev_ang}),
+                         {R * (std::cos(prev_ang) - 1.0), R * std::sin(prev_ang), 0.0}};
+      const Pose rel = pose_compose(pose_inverse(prev_gt), gt);
+      const Pose drift{rotation_from_vector({0.0, 0.0, (2.0 * kPi / 180.0) / 60.0}),
+                       {0.003, -0.0015, 0.001}};
+      odom_cur = pose_compose(odom_cur, pose_compose(rel, drift));
+    }
+    if (i == kSteps - 1) closure_before_mm = norm(odom_cur.translation) * 1000.0;
+    Pose corr = odom_cur;
+    const std::uint64_t ts = static_cast<std::uint64_t>(i) * 500000000ULL;
+    if (mgr.add_keyframe_and_check_loop(ts, odom_cur, make_scan(gt), corr, &diag)) {
+      loop_fired = true;
+      closure_after_mm = norm(corr.translation) * 1000.0;
+    }
+  }
+
+  const bool ok = loop_fired && (closure_before_mm > 80.0) &&
+                  (closure_after_mm < 5.0) && (diag.rms_m < 0.02);
+  std::printf("[%-4s] End-to-End Loop Closure (Scan-to-Submap ICP + SE3 PGO): before=%.1f mm -> after=%.2f mm | inliers=%.0f%% rms=%.2f mm\n",
+              ok ? "PASS" : "FAIL", closure_before_mm, closure_after_mm,
+              diag.inlier_ratio * 100.0, diag.rms_m * 1000.0);
+  return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -334,6 +598,9 @@ int main() {
   all_ok &= test_voxel_block_map();
   all_ok &= test_gravity_alignment_and_zupt();
   all_ok &= test_lidar_source_adapters();
+  all_ok &= test_se3_deskew_lever_arm_exactness();
+  all_ok &= test_se3_pose_graph_60m_loop();
+  all_ok &= test_loop_closure_scan_to_submap();
   std::printf("=== RESULT: %s ===\n", all_ok ? "ALL PASSED" : "FAILED");
   return all_ok ? 0 : 1;
 }

@@ -17,10 +17,11 @@
 | 测试场景 | 运行模式 | 体素边长 | 单帧耗时 中位数 / P99 | 精度与运行速率 |
 | --- | --- | ---: | ---: | --- |
 | 室内静止 10 秒，81,211 个体素 | 10 Hz 点到平面 ICP | 6 cm | **4.25 / 6.97 ms** | 10 秒位置漂移 **1.30 mm**，**23.3 倍实时** |
-| 室内静止 10 秒，81,215 个体素 | 10 Hz 18 维 ES-IEKF | 6 cm | **4.39 / 7.94 ms** | 10 秒位置漂移 **1.34 mm**，**22.1 倍实时** |
-| 手持三轴快速旋转 25 秒，5,990 个体素 | 10 Hz ES-IEKF + 重力对齐 + ZUPT | 8 cm | **1.50 / 4.22 ms** | 帧收敛率 **98.4%**，**66.7 倍实时** |
+| 室内静止 10 秒，80,967 个体素 | 10 Hz 18 维 ES-IEKF + SE(3) 去畸变 | 6 cm | **4.63 / 9.33 ms** | 10 秒位置漂移 **0.86 mm**，**21.6 倍实时** |
+| 手持三轴快速旋转 25 秒，5,929 个体素 | 10 Hz ES-IEKF + SE(3) 去畸变 + ZUPT | 8 cm | **1.53 / 4.16 ms** | 帧收敛率 **98.8%**（247/250），**65.4 倍实时** |
 | 真实雷达 UDP 实时数据流 10 秒 | 10 Hz 点到平面 ICP | 6 cm | **5.52 ms**，纯计算 **1.59 ms** | 位置漂移 **2.08 mm**，收敛率 97.9% |
-| 单核 RVV 1.0 算子测试，4,096 对点 | `accumulate_p2p_chunk` FP64 | — | **145.6 µs**，标量版 706.3 µs | 单核提速 **4.85 倍**，相对误差 `1.41e-15` |
+| 单核 RVV 1.0 算子测试，4,096 对点 | `accumulate_p2p_chunk` FP64 | — | **147.4 µs**，标量版 702.7 µs | 单核提速 **4.77 倍**，相对误差 `1.41e-15` |
+| 单核 SE(3) 位姿图优化，60 m 3D 闭环 | 60 关键帧，7 次 LM 迭代 | — | **142.2 ms**（后台线程） | 闭环误差 **822.8 mm → 0.000 mm**（雅可比误差 `3.19e-10`） |
 
 - **内存占用**：6 cm 分辨率、8.1 万个体素下，ES-IEKF 全流程峰值物理内存为 **33.2 MB**，仅占 K3 16 GB 总内存的 **0.21%**。
 - **K3 X100 硬件实测探针**：`tools/k3_uarch_probe.cpp` 可实测各级缓存延迟与带宽、跨核通信延迟、`futex` 与 `Zihintpause` 同步开销以及 RVV 1.0 浮点吞吐，完整报告见 [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md)。
@@ -101,7 +102,7 @@ ctest --test-dir build --output-on-failure
 
 | 路径 | 说明 |
 | --- | --- |
-| `include/k3_lio/` | 6 个零依赖 C++17 头文件模块：`lidar_source.hpp`、`voxel_block_map.hpp`、`rvv_p2p_kernels.hpp`、`zihintpause_pool.hpp`、`es_iekf.hpp`、`math_types.hpp` |
+| `include/k3_lio/` | 9 个零依赖 C++17 头文件模块：`lidar_source.hpp`、`deskew_se3.hpp`、`pose_graph_se3.hpp`、`loop_closure.hpp`、`voxel_block_map.hpp`、`rvv_p2p_kernels.hpp`、`zihintpause_pool.hpp`、`es_iekf.hpp`、`math_types.hpp` |
 | `src/` | 主程序与实时 UDP 引擎 `vgicp_probe.cpp`、运动去畸变、障碍物分割 |
 | `tools/` | RVV 算子与雷达适配器测试套件 `rvv_kernel_bench.cpp`、K3 X100 探针 `k3_uarch_probe.cpp`、外参标定脚本 |
 | `demo_web/` | 零依赖 Python HTTP/SSE 推流服务与 WebGL2 点云可视化界面 |

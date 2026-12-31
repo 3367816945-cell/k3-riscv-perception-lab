@@ -1,0 +1,20 @@
+{
+  "schema": "k3-lio-sensor-profile-v1",
+  "sensor": "Livox Mid-360",
+  "lidar_profile": "mid360",
+  "t_imu_in_lidar_m": [
+    0.011,
+    0.02329,
+    -0.04412
+  ],
+  "R_imu_to_lidar": [
+    [1.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [0.0, 0.0, 1.0]
+  ],
+  "gyro_bias_rad_s": [0.0, 0.0, 0.0],
+  "accel_scale_to_m_s2": 9.80665,
+  "time_offset_s": 0.0,
+  "near_range_m": 3.0,
+  "near_leaf_m": 0.2
+}

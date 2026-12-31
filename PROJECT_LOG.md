@@ -293,3 +293,18 @@
 - **K3 Real-Board Verification**:
   - `rvv_kernel_bench`: **6/6 PASS** (`Generic LiDAR Adapters: skylandx_c01=ok mid360=ok generic=ok`; `accumulate_p2p_chunk` `4.84×`, `rel_err=1.41e-15`).
   - Live SkylandX C01 UDP (`--live-udp 192.168.100.150 --lidar skylandx_c01 --seconds 3 --high-precision --threads 8`): 15 frames, 5,614 voxels, 0 skipped frames, compute P50 = **`1.82 ms`**.
+
+## Phase 14 & 15 — Backward-to-End SE(3) Deskew, Near/Far Voxelization, and SE(3) Lie-Manifold Loop Closure Back-End
+
+- **Phase 14 (Front-End Precision)**:
+  - Added header-only `include/k3_lio/deskew_se3.hpp` implementing exact FAST-LIO2 rigid-body SE(3) backward-propagation point-cloud undistortion (with lever-arm extrinsic helper `extrinsic_from_imu_in_lidar()`).
+  - Added packet-level per-point timestamp interpolation in `include/k3_lio/lidar_source.hpp`, `--deskew-se3`, `--near-range`, `--near-leaf` in `src/vgicp_probe.cpp`, and sensor profile configs `config/skylandx_c01.json` and `config/mid360.json`.
+  - **Key Real-Board Finding**: Forward deskew to `frame.start_ns` induced a classic phase-lag velocity oscillation (`conv` dropped to `75.6%`). Switching to textbook FAST-LIO2 backward deskew to `frame.end_ns` eliminated the oscillation and pushed `calib_25s` dynamic convergence to **`98.8%` (247/250)** (`iters 1022 → 974`, `vox 5990 → 5929`, P50 `1.53 ms`), while dropping 10 s 6 cm static drift to **`0.86 mm`** (`1.34 → 0.86 mm`).
+- **Phase 15 (SE(3) Pose-Graph & Loop-Closure Back-End)**:
+  - Added header-only `include/k3_lio/pose_graph_se3.hpp`: exact 3D `SE(3)` Levenberg-Marquardt nonlinear pose-graph optimizer with analytical 6×6 Lie-algebra Jacobians (`so3_log`, `so3_right_jacobian_inv`), Huber robust kernel on loop edges, and exact Cholesky solver (zero ROS / GTSAM / Eigen).
+  - Added header-only `include/k3_lio/loop_closure.hpp`: keyframe manager, spatial/temporal candidate search, `VoxelBlockMap` local submap assembly, Point-to-Plane Gauss-Newton ICP geometric verification (strict inlier-ratio and RMS gates), wired into `src/vgicp_probe.cpp` via `--loop-closure`.
+- **K3 Real-Board Verification (`rvv_kernel_bench` — 9/9 ALL PASSED)**:
+  - `accumulate_p2p_chunk` (4,096 pairs): **`4.77×`** (`702.74 → 147.41 µs`, `rel_err=1.41e-15`).
+  - `SE(3) Deskew + 6.2cm Lever Arm`: `exact_err=5.48e-15 m` (wrong sign `16.6 mm`, rotation-only `331.3 mm`).
+  - `SE(3) Pose Graph (60m 3D multi-floor loop)`: `jac_err=3.19e-10`, **`822.8 mm → 0.000 mm`** in 7 LM iterations (**`142.21 ms`** on single K3 X100 core).
+  - `End-to-End Loop Closure (Scan-to-Submap ICP + SE(3) PGO)`: **`91.4 mm → 3.86 mm`** (`inliers=69%`, `rms=3.37 mm`).

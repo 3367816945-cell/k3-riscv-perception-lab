@@ -83,6 +83,9 @@ class LioIekf {
   Pose initial_pose() const { return {R_, p_}; }
   Vec3 velocity() const { return v_; }
   Vec3 gravity() const { return g_; }
+  Vec3 gyro_bias() const { return bg_; }
+  Vec3 accel_bias() const { return ba_; }
+  double accel_scale() const { return accel_scale_; }
   std::size_t zupt_triggers() const { return zupt_triggers_; }
   void set_velocity_for_test(const Vec3& v) { v_ = v; }
 

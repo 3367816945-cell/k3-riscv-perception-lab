@@ -145,7 +145,14 @@ class LivoxCompatibleUdpDecoder final : public ILidarPacketDecoder {
     if (len >= kHeaderBytes + kPointsPerPkt * kHighPointBytes &&
         (!spec_.use_64bit_timestamp || data_type == 1U)) {
       pkt_timestamp_ns = read_timestamp_ns(data);
+      std::uint16_t time_interval_01us = 0;
+      std::memcpy(&time_interval_01us, data + 3, sizeof(time_interval_01us));
+      const std::uint64_t span_ns =
+          time_interval_01us > 0U
+              ? static_cast<std::uint64_t>(time_interval_01us) * 100ULL
+              : spec_.packet_span_ns;
       const std::size_t n = std::min(kPointsPerPkt, max_points);
+      const std::uint64_t denom = (n > 1U) ? static_cast<std::uint64_t>(n - 1U) : 1ULL;
       const std::uint8_t* ptr = data + kHeaderBytes;
       for (std::size_t i = 0; i < n; ++i) {
         std::int32_t xyz[3]{};
@@ -155,7 +162,8 @@ class LivoxCompatibleUdpDecoder final : public ILidarPacketDecoder {
         out_buf[i].y = static_cast<double>(xyz[1]) * 0.001;
         out_buf[i].z = static_cast<double>(xyz[2]) * 0.001;
         out_buf[i].intensity = static_cast<float>(refl);
-        out_buf[i].offset_ns = 0;
+        out_buf[i].offset_ns = static_cast<std::uint32_t>(
+            (static_cast<std::uint64_t>(i) * span_ns) / denom);
       }
       return n;
     }

@@ -1,0 +1,36 @@
+{
+  "schema": "k3-lio-sensor-profile-v1",
+  "sensor": "SkylandX C01 / RoboLidar V65",
+  "lidar_profile": "skylandx_c01",
+  "t_imu_in_lidar_m": [
+    0.0189,
+    0.02464,
+    -0.0535
+  ],
+  "R_imu_to_lidar": [
+    [
+      0.9996809,
+      -0.0250159,
+      -0.0034986
+    ],
+    [
+      0.025039,
+      0.9996639,
+      0.0067179
+    ],
+    [
+      0.0033294,
+      -0.0068034,
+      0.9999713
+    ]
+  ],
+  "gyro_bias_rad_s": [
+    -0.0036415,
+    0.0079687,
+    0.0017542
+  ],
+  "accel_scale_to_m_s2": 9.80665,
+  "time_offset_s": -0.004,
+  "near_range_m": 3.0,
+  "near_leaf_m": 0.2
+}
