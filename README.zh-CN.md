@@ -22,6 +22,7 @@
 | 真实雷达 UDP 实时数据流 10 秒 | 10 Hz 点到平面 ICP | 6 cm | **5.52 ms**，纯计算 **1.59 ms** | 位置漂移 **2.08 mm**，收敛率 97.9% |
 | 单核 RVV 1.0 算子测试，4,096 对点 | `accumulate_p2p_chunk` FP64 | — | **147.4 µs**，标量版 702.7 µs | 单核提速 **4.77 倍**，相对误差 `1.41e-15` |
 | 单核 SE(3) 位姿图优化，60 m 3D 闭环 | 60 关键帧，7 次 LM 迭代 | — | **142.2 ms**（后台线程） | 闭环误差 **822.8 mm → 0.000 mm**（雅可比误差 `3.19e-10`） |
+| **ROS 2 Jazzy 节点**（`live_10s`，62k 体素） | 10 Hz ES-IEKF + RVV 1.0，FastRTPS DDS | 6 cm | **8.79 ms**（计算 5.44 ms + ROS 3.35 ms） | 4 秒漂移 **0.74 mm**，内存 **67.0 MB**（**11.4 倍实时**） |
 
 - **内存占用**：6 cm 分辨率、8.1 万个体素下，ES-IEKF 全流程峰值物理内存为 **33.2 MB**，仅占 K3 16 GB 总内存的 **0.21%**。
 - **K3 X100 硬件实测探针**：`tools/k3_uarch_probe.cpp` 可实测各级缓存延迟与带宽、跨核通信延迟、`futex` 与 `Zihintpause` 同步开销以及 RVV 1.0 浮点吞吐，完整报告见 [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md)。
@@ -103,6 +104,7 @@ ctest --test-dir build --output-on-failure
 | 路径 | 说明 |
 | --- | --- |
 | `include/k3_lio/` | 9 个零依赖 C++17 头文件模块：`lidar_source.hpp`、`deskew_se3.hpp`、`pose_graph_se3.hpp`、`loop_closure.hpp`、`voxel_block_map.hpp`、`rvv_p2p_kernels.hpp`、`zihintpause_pool.hpp`、`es_iekf.hpp`、`math_types.hpp` |
+| `ros2/k3_lio_ros2/` | 可选 ROS 2（Humble/Jazzy）薄壳包装节点，发布 `/k3_lio/odom`、`/k3_lio/cloud_registered` 与 `/tf`（零 Eigen/PCL） |
 | `src/` | 主程序与实时 UDP 引擎 `vgicp_probe.cpp`、运动去畸变、障碍物分割 |
 | `tools/` | RVV 算子与雷达适配器测试套件 `rvv_kernel_bench.cpp`、K3 X100 探针 `k3_uarch_probe.cpp`、外参标定脚本 |
 | `demo_web/` | 零依赖 Python HTTP/SSE 推流服务与 WebGL2 点云可视化界面 |

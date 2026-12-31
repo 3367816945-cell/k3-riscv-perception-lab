@@ -320,3 +320,15 @@
   - `Centripetal Lever Arm & Async Loop Rebuild`: `cent_err=6.53e-13 mm` (uncompensated `14.8 mm`), `async_enq=5.2 us` (5 keyframes), `rebuilt_vox=10`.
   - `calib_25s` (`skylandx_c01.json` 6.2 cm lever arm + `--deskew-se3 --loop-closure`): **`98.8%` (247/250)**, `iters=981`, `vox=5929`, compute P50 = **`0.87 ms`** (total `1.63 ms`).
   - Live powered-on SkylandX C01 UDP (`--live-udp 192.168.100.150 --lidar skylandx_c01 --calib skylandx_c01.json --high-precision --frame-ms 100 --lio-iekf --align-gravity --zupt --deskew-se3 --loop-closure --seconds 5`): 50 frames, 6,541 voxels, compute P50 = **`1.50 ms`** (total `6.66 ms`), 5 s drift **`1.57 mm`**.
+
+## Phase 17 — Native RISC-V ROS 2 Jazzy Wrapper (`ros2/k3_lio_ros2/`) Verified on K3
+
+- **Architecture**: Added an optional thin ROS 2 (`ament_cmake`, Humble/Jazzy) node wrapper under `ros2/k3_lio_ros2/` (`package.xml`, `CMakeLists.txt`, `src/k3_lio_node.cpp`, `scripts/replay_bin_to_ros2.py`) directly wrapping the zero-dependency C++17 `include/k3_lio/` core (zero Eigen, zero PCL).
+  - Subscribes: `/skylandx/lidar` (`sensor_msgs/msg/PointCloud2`), `/skylandx/imu` (`sensor_msgs/msg/Imu`).
+  - Publishes: `/k3_lio/odom` (`nav_msgs/msg/Odometry`), `/k3_lio/cloud_registered` (`sensor_msgs/msg/PointCloud2`), `/tf` (`odom -> base_link`).
+- **K3 Real-Board ROS 2 Jazzy Verification** (SpacemiT K3 Bianbu 4.0.8, native `ros-jazzy-rclcpp 28.1.18`, FastRTPS DDS, `live_10s` 50 frames @ 10 Hz, 6 cm map leaf, 8× X100 cores):
+  - **Core LIO compute**: **`5.10–5.57 ms`** (steady state, 3 iters/frame, 62,131 map voxels).
+  - **ROS 2 DDS I/O & serialization overhead**: **`3.35–3.47 ms`** per frame.
+  - **End-to-end total latency**: **`8.51–8.95 ms`** (**11.2× real-time** at 10 Hz).
+  - **Accuracy**: `ros2 topic echo /k3_lio/odom` at `t=4.06 s` measured `(0.57, 0.44, -0.18) mm` (**`0.74 mm`** 3D drift).
+  - **Memory**: **`67.0 MB`** RSS (`68,620 KB`, `0.42%` of 16 GB RAM; +34 MB from FastRTPS/DDS runtime vs 33.2 MB standalone).
