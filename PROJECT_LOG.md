@@ -338,3 +338,25 @@
     - True ROS 2 middleware overhead dropped to **`0.23 ms`** (`0.12 ms` decode + `0.11 ms` Odometry/TF publish; `0.38 ms` with full 6,000-point `PointCloud2` publish).
     - End-to-end latency dropped **`8.79 ms → 6.00 ms`** (`6.04 ms` with always-publish cloud; **16.7× real-time**).
     - RSS memory dropped **`67.0 MB → 57.2 MB`** (`58,604 KB`, `0.36%` of K3's 16 GB RAM).
+
+
+---
+
+## Phase 18: SpacemiT K1 (MUSE Pi Pro / X60) Porting, Micro-Characterization & Optimization
+- **Hardware**: SpacemiT K1 MUSE Pi Pro (`8× X60` in-order dual-issue @ `1.60 GHz`, `32 KB` L1D, `512 KB` L2 per 4-core cluster, `8 GB` RAM, Bianbu 2.3.5, Linux `6.6.63`, `g++ 13.2.0`, `CMake 3.28.3`).
+- **Dual-Target Build System (`CMakeLists.txt` & `ros2/k3_lio_ros2/CMakeLists.txt`)**:
+  - Added `-DK3_TARGET=auto|k3|k1|generic` auto-detecting `/proc/cpuinfo` (`zfa` → K3 `-march=rv64gcv_zba_zbb_zbc_zbs_zfa_zicond`, `zba` → K1 `-march=rv64gcv_zba_zbb_zbc_zbs_zicond`). K3 golden baseline tagged `v1.0-k3-verified` (`6f4a7b8`).
+- **K1 X60 Real-Silicon Micro-Characterization (`docs/K1_VS_K3_UARCH.md`)**:
+  - L1D (`4–32 KB`): `2.51 ns` (`4.0 cyc`); L2 (`48–256 KB`): `14.0–25.1 ns`; **L2 cliff at `512 KB` (`147.6 ns`)**; DDR (`1–32 MB`): **`210–255 ns`**.
+  - Dual-cluster DDR read bandwidth: `8.42 GB/s` (vs K3 `16.95 GB/s`).
+  - `8T` barrier: `futex` `46.72 µs` → `Zihintpause` spin **`0.89 µs`** (**`52.5×` faster**).
+  - RVV 1.0 (`VLEN=256`): `e64m2 vfmacc.vv` = `12.76 GFLOP/s`, `e32m1 vfmacc.vv` = `20.43 GFLOP/s`.
+- **10/10 Unit Tests (`rvv_kernel_bench`) on K1**:
+  - All 10 tests PASS (`transform_chunk_soa` `2.03×`, `accumulate_p2p_chunk` `2.28×`, `rel_err=1.41e-15`, 60 m SE(3) loop `822.8 mm → 0.000 mm` in `387.8 ms`).
+- **K1 Hardware-Driven Optimizations (Zero Regression on K3)**:
+  1. `fast_floor_i32()` in `include/k3_lio/math_types.hpp` eliminates hot-loop `floor@plt` `libm` calls on K1 (preserving `Zfa` `std::floor` on K3).
+  2. `integrate_map_block_parallel()` in `src/vgicp_probe.cpp` + `VoxelBlockMap::find_block_index()` parallelizes `O9` map updates lock-free across 8 `(bkey.x & 7)` spatial slabs with bit-exact merge order.
+- **K1 Real-Board A/B Results (`SkylandX C01` datasets, 8T X60)**:
+  - `live_10s` 10 Hz 6 cm (`80,971` voxels): Compute P50 **`11.99 ms → 8.48 ms`** (P95 `9.39 ms`, **`11.8×` RT**), `O9` **`3.91 ms → 0.97 ms`** (**`4.03×`**), `O4` `5.51 ms → 4.82 ms`, 10 s drift **`0.87 mm`** (identical to K3 `0.86 mm`), Max RSS **`33.0 MB`**.
+  - `live_10s` 5 Hz 6 cm (`80,983` voxels): Compute P50 **`20.77 ms → 14.66 ms`** (**`13.6×` RT**), `O9` **`6.92 ms → 1.75 ms`** (**`3.95×`**), drift **`0.62 mm`**, Max RSS **`38.6 MB`**.
+  - `calib_25s` 10 Hz 8 cm (250 handheld frames): Compute P50 **`2.86 ms → 2.43 ms`** (**`41.2×` RT**), Max RSS **`10.3 MB`**.

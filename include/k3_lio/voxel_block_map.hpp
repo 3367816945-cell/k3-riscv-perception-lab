@@ -62,32 +62,48 @@ class VoxelBlockMap {
                                       (k.z & 3));
   }
 
-  const VoxelBlock* find_block(const VoxelKey& bkey) const {
-    if (slots_.empty()) return nullptr;
+  static constexpr std::uint32_t kEmptyBlock =
+      std::numeric_limits<std::uint32_t>::max();
+
+  std::uint32_t find_block_index(const VoxelKey& bkey) const {
+    if (slots_.empty()) return kEmptyBlock;
     const std::size_t mask = slots_.size() - 1U;
     std::size_t index = VoxelHash{}(bkey) & mask;
     while (slots_[index].block_index != kEmpty) {
-      if (slots_[index].key == bkey) return &blocks_[slots_[index].block_index];
+      if (slots_[index].key == bkey) return slots_[index].block_index;
       index = (index + 1U) & mask;
     }
-    return nullptr;
+    return kEmptyBlock;
   }
 
-  VoxelBlock* find_or_create_block(const VoxelKey& bkey) {
+  std::uint32_t find_or_create_block_index(const VoxelKey& bkey) {
     if (slots_.empty() || (blocks_.size() + 1U) * 2U > slots_.size()) {
       rehash(slots_.empty() ? 64U : slots_.size() * 2U);
     }
     const std::size_t mask = slots_.size() - 1U;
     std::size_t index = VoxelHash{}(bkey) & mask;
     while (slots_[index].block_index != kEmpty) {
-      if (slots_[index].key == bkey) return &blocks_[slots_[index].block_index];
+      if (slots_[index].key == bkey) return slots_[index].block_index;
       index = (index + 1U) & mask;
     }
     const std::uint32_t bidx = static_cast<std::uint32_t>(blocks_.size());
     blocks_.emplace_back();
     slots_[index].key = bkey;
     slots_[index].block_index = bidx;
-    return &blocks_.back();
+    return bidx;
+  }
+
+  VoxelBlock& block_at(std::uint32_t idx) { return blocks_[idx]; }
+  const VoxelBlock& block_at(std::uint32_t idx) const { return blocks_[idx]; }
+  void add_voxel_count(std::size_t delta) { voxel_count_ += delta; }
+
+  const VoxelBlock* find_block(const VoxelKey& bkey) const {
+    const std::uint32_t idx = find_block_index(bkey);
+    return (idx == kEmptyBlock) ? nullptr : &blocks_[idx];
+  }
+
+  VoxelBlock* find_or_create_block(const VoxelKey& bkey) {
+    return &blocks_[find_or_create_block_index(bkey)];
   }
 
   const CompactMapVoxel* find(const VoxelKey& key) const {

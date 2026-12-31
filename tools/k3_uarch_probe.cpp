@@ -47,10 +47,26 @@ inline void cpu_pause() {
 #endif
 }
 
+double detect_cpu_ghz() {
+  FILE* fp = std::fopen("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", "r");
+  if (!fp) {
+    fp = std::fopen("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "r");
+  }
+  if (!fp) return 2.0;
+  long khz = 0;
+  const int n = std::fscanf(fp, "%ld", &khz);
+  std::fclose(fp);
+  if (n == 1 && khz > 100000) {
+    return static_cast<double>(khz) / 1.0e6;
+  }
+  return 2.0;
+}
+
 // 1. Pointer-chasing cache latency ladder (defeats hardware prefetcher)
-void bench_cache_latency() {
-  std::printf("\n=== 1. CACHE & DDR LATENCY LADDER (CPU 0, 64B stride pointer chasing) ===\n");
-  std::printf("%-10s %10s %10s\n", "Size", "Latency(ns)", "Cycles@2GHz");
+void bench_cache_latency(double cpu_ghz) {
+  std::printf("\n=== 1. CACHE & DDR LATENCY LADDER (CPU 0, 64B stride pointer chasing, %.2f GHz) ===\n",
+              cpu_ghz);
+  std::printf("%-10s %10s %12s\n", "Size(KB)", "Latency(ns)", "Cycles");
   const std::size_t sizes_kb[] = {4,   8,    16,   32,   48,   64,   96,
                                   128, 256,  512,  1024, 2048, 3072, 4096,
                                   6144, 8192, 16384, 32768};
@@ -83,7 +99,7 @@ void bench_cache_latency() {
     volatile std::uint64_t sink = idx;
     (void)sink;
     const double ns = static_cast<double>(t1 - t0) / static_cast<double>(steps);
-    std::printf("%-10zu %10.2f %10.1f\n", kb, ns, ns * 2.0);
+    std::printf("%-10zu %10.2f %12.1f\n", kb, ns, ns * cpu_ghz);
   }
 }
 
@@ -250,8 +266,9 @@ void bench_bandwidth(int n_threads, std::size_t bytes_per_thread,
 }
 
 // 5. RVV 1.0 FP64 vs FP32 throughput (m1 / m2 / m4) & vfrdiv / vfredusum
-void bench_rvv_throughput() {
-  std::printf("\n=== 5. RVV 1.0 INSTRUCTION THROUGHPUT (CPU 0, VLEN=256) ===\n");
+void bench_rvv_throughput(double cpu_ghz) {
+  std::printf("\n=== 5. RVV 1.0 INSTRUCTION THROUGHPUT (CPU 0, VLEN=256, %.2f GHz) ===\n",
+              cpu_ghz);
 #if defined(__riscv_v)
   pin_to_cpu(0);
   constexpr int kIters = 10000000;
@@ -277,7 +294,7 @@ void bench_rvv_throughput() {
                                __riscv_vfadd_vv_f64m1(a2, a3, vl), vl));
     (void)sink;
     const double ops = 4.0 * static_cast<double>(kIters);
-    const double cyc_per_op = (static_cast<double>(t1 - t0) * 2.0) / ops;
+    const double cyc_per_op = (static_cast<double>(t1 - t0) * cpu_ghz) / ops;
     const double gflops = (ops * static_cast<double>(vl) * 2.0) / static_cast<double>(t1 - t0);
     std::printf("FP64 e64m1 vfmacc.vv (vl=%zu):  %.2f cyc/inst  | %.2f GFLOP/s\n",
                 vl, cyc_per_op, gflops);
@@ -306,7 +323,7 @@ void bench_rvv_throughput() {
             __riscv_vfmv_s_f_f64m1(0.0, 1), vl));
     (void)sink;
     const double ops = 4.0 * static_cast<double>(kIters);
-    const double cyc_per_op = (static_cast<double>(t1 - t0) * 2.0) / ops;
+    const double cyc_per_op = (static_cast<double>(t1 - t0) * cpu_ghz) / ops;
     const double gflops = (ops * static_cast<double>(vl) * 2.0) / static_cast<double>(t1 - t0);
     std::printf("FP64 e64m2 vfmacc.vv (vl=%zu):  %.2f cyc/inst  | %.2f GFLOP/s\n",
                 vl, cyc_per_op, gflops);
@@ -333,7 +350,7 @@ void bench_rvv_throughput() {
                                __riscv_vfadd_vv_f32m1(a2, a3, vl), vl));
     (void)sink;
     const double ops = 4.0 * static_cast<double>(kIters);
-    const double cyc_per_op = (static_cast<double>(t1 - t0) * 2.0) / ops;
+    const double cyc_per_op = (static_cast<double>(t1 - t0) * cpu_ghz) / ops;
     const double gflops = (ops * static_cast<double>(vl) * 2.0) / static_cast<double>(t1 - t0);
     std::printf("FP32 e32m1 vfmacc.vv (vl=%zu):  %.2f cyc/inst  | %.2f GFLOP/s\n",
                 vl, cyc_per_op, gflops);
@@ -352,7 +369,7 @@ void bench_rvv_throughput() {
     volatile double sink = __riscv_vfmv_f_s_f64m1_f64(__riscv_vfadd_vv_f64m1(a0, a1, vl));
     (void)sink;
     const double ops = 2.0 * static_cast<double>(kIters / 4);
-    const double cyc_per_op = (static_cast<double>(t1 - t0) * 2.0) / ops;
+    const double cyc_per_op = (static_cast<double>(t1 - t0) * cpu_ghz) / ops;
     std::printf("FP64 e64m1 vfrdiv.vf (vl=%zu):  %.2f cyc/inst\n", vl, cyc_per_op);
   }
   // FP64 m1 vfredusum.vs
@@ -367,7 +384,7 @@ void bench_rvv_throughput() {
     const std::uint64_t t1 = now_ns();
     volatile double sink = __riscv_vfmv_f_s_f64m1_f64(s);
     (void)sink;
-    const double cyc_per_op = (static_cast<double>(t1 - t0) * 2.0) / static_cast<double>(kIters / 2);
+    const double cyc_per_op = (static_cast<double>(t1 - t0) * cpu_ghz) / static_cast<double>(kIters / 2);
     std::printf("FP64 e64m1 vfredusum (vl=%zu):  %.2f cyc/inst\n", vl, cyc_per_op);
   }
 #endif
@@ -376,7 +393,8 @@ void bench_rvv_throughput() {
 }  // namespace
 
 int main() {
-  bench_cache_latency();
+  const double cpu_ghz = detect_cpu_ghz();
+  bench_cache_latency(cpu_ghz);
 
   std::printf("\n=== 2. INTRA-CLUSTER vs INTER-CLUSTER CACHE-LINE PING-PONG ===\n");
   bench_ping_pong(0, 1, "Intra-Cluster (cpu0 <-> cpu1)");
@@ -388,11 +406,12 @@ int main() {
 
   std::printf("\n=== 4. MEMORY READ BANDWIDTH (L1 / L2 / DDR) ===\n");
   bench_bandwidth(1, 32 * 1024, "1T L1D (32 KB)");
+  bench_bandwidth(1, 256 * 1024, "1T L2  (256 KB)");
   bench_bandwidth(1, 1024 * 1024, "1T L2  (1 MB)");
   bench_bandwidth(1, 16 * 1024 * 1024, "1T DDR (16 MB)");
   bench_bandwidth(4, 16 * 1024 * 1024, "4T Cluster0 DDR (64 MB)");
   bench_bandwidth(8, 16 * 1024 * 1024, "8T Dual-Clu DDR (128 MB)");
 
-  bench_rvv_throughput();
+  bench_rvv_throughput(cpu_ghz);
   return 0;
 }

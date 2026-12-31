@@ -271,16 +271,25 @@ inline Mat3 regularize(Mat3 covariance, double value) {
   return covariance;
 }
 
+inline std::int32_t fast_floor_i32(double x) {
+#if defined(__riscv_zfa)
+  return static_cast<std::int32_t>(std::floor(x));
+#else
+  const std::int32_t i = static_cast<std::int32_t>(x);
+  return i - static_cast<std::int32_t>(x < static_cast<double>(i));
+#endif
+}
+
 inline VoxelKey voxel_key(const Vec3& point, double leaf) {
-  return {static_cast<std::int32_t>(std::floor(point.x / leaf)),
-          static_cast<std::int32_t>(std::floor(point.y / leaf)),
-          static_cast<std::int32_t>(std::floor(point.z / leaf))};
+  return {fast_floor_i32(point.x / leaf),
+          fast_floor_i32(point.y / leaf),
+          fast_floor_i32(point.z / leaf)};
 }
 
 inline VoxelKey voxel_key_inv(const Vec3& point, double inv_leaf) {
-  return {static_cast<std::int32_t>(std::floor(point.x * inv_leaf)),
-          static_cast<std::int32_t>(std::floor(point.y * inv_leaf)),
-          static_cast<std::int32_t>(std::floor(point.z * inv_leaf))};
+  return {fast_floor_i32(point.x * inv_leaf),
+          fast_floor_i32(point.y * inv_leaf),
+          fast_floor_i32(point.z * inv_leaf)};
 }
 
 inline Vec3 voxel_center(const VoxelKey& key, double leaf) {

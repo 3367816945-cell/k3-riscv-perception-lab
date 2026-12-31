@@ -1763,6 +1763,199 @@ void integrate_map_block(
   }
 }
 
+struct PreparedMapVoxel {
+  VoxelKey bkey{};
+  std::uint32_t bidx{VoxelBlockMap::kEmptyBlock};
+  std::uint32_t li{0};
+  CompactMapVoxel val{};
+};
+
+struct ParallelO9Scratch {
+  static constexpr std::size_t kSlabs = 8U;
+  std::vector<std::array<std::vector<PreparedMapVoxel>, kSlabs>> worker_slabs;
+  std::vector<std::vector<VoxelKey>> worker_missing;
+  std::array<std::size_t, kSlabs> slab_added{};
+  std::array<std::vector<Vec3>, kSlabs> slab_newly_added;
+};
+
+void integrate_map_block_parallel(
+    const std::vector<SourceVoxel>& voxels, const Pose& pose, double map_leaf,
+    VoxelBlockMap& map, WorkerPool& pool, ParallelO9Scratch& scratch,
+    std::vector<Vec3>* newly_added = nullptr) {
+  const std::size_t n = voxels.size();
+  const std::size_t n_workers = static_cast<std::size_t>(pool.thread_count());
+  if (n_workers <= 1U || n < 256U) {
+    integrate_map_block(voxels, pose, map_leaf, map, newly_added);
+    return;
+  }
+
+  const Mat3 rot = rotation_matrix(pose.rotation);
+  const auto& R = rot.value;
+  const Vec3 trans = pose.translation;
+  const double inv_map_leaf = 1.0 / map_leaf;
+
+  if (scratch.worker_slabs.size() != n_workers) {
+    scratch.worker_slabs.resize(n_workers);
+    scratch.worker_missing.resize(n_workers);
+  }
+
+  // Pass 1 (parallel): transform R*m+t and R*C*R^T, read-only block lookup,
+  // and partition into 8 disjoint spatial slabs by (bkey.x & 7).
+  pool.run(
+      n_workers,
+      [&](std::size_t w) {
+        for (std::size_t s = 0; s < ParallelO9Scratch::kSlabs; ++s) {
+          scratch.worker_slabs[w][s].clear();
+        }
+        scratch.worker_missing[w].clear();
+
+        const std::size_t begin = (w * n) / n_workers;
+        const std::size_t end = ((w + 1U) * n) / n_workers;
+        for (std::size_t i = begin; i < end; ++i) {
+          const auto& source = voxels[i];
+          const Vec3& sm = source.mean;
+          const Vec3 world_mean{
+              R[0][0] * sm.x + R[0][1] * sm.y + R[0][2] * sm.z + trans.x,
+              R[1][0] * sm.x + R[1][1] * sm.y + R[1][2] * sm.z + trans.y,
+              R[2][0] * sm.x + R[2][1] * sm.y + R[2][2] * sm.z + trans.z,
+          };
+          const auto& C = source.covariance.value;
+          const double t00 = R[0][0] * C[0][0] + R[0][1] * C[1][0] + R[0][2] * C[2][0];
+          const double t01 = R[0][0] * C[0][1] + R[0][1] * C[1][1] + R[0][2] * C[2][1];
+          const double t02 = R[0][0] * C[0][2] + R[0][1] * C[1][2] + R[0][2] * C[2][2];
+          const double t10 = R[1][0] * C[0][0] + R[1][1] * C[1][0] + R[1][2] * C[2][0];
+          const double t11 = R[1][0] * C[0][1] + R[1][1] * C[1][1] + R[1][2] * C[2][1];
+          const double t12 = R[1][0] * C[0][2] + R[1][1] * C[1][2] + R[1][2] * C[2][2];
+          const double t20 = R[2][0] * C[0][0] + R[2][1] * C[1][0] + R[2][2] * C[2][0];
+          const double t21 = R[2][0] * C[0][1] + R[2][1] * C[1][1] + R[2][2] * C[2][1];
+          const double t22 = R[2][0] * C[0][2] + R[2][1] * C[1][2] + R[2][2] * C[2][2];
+          const double wc00 = t00 * R[0][0] + t01 * R[0][1] + t02 * R[0][2];
+          const double wc01 = t00 * R[1][0] + t01 * R[1][1] + t02 * R[1][2];
+          const double wc02 = t00 * R[2][0] + t01 * R[2][1] + t02 * R[2][2];
+          const double wc11 = t10 * R[1][0] + t11 * R[1][1] + t12 * R[1][2];
+          const double wc12 = t10 * R[2][0] + t11 * R[2][1] + t12 * R[2][2];
+          const double wc22 = t20 * R[2][0] + t21 * R[2][1] + t22 * R[2][2];
+
+          const VoxelKey key = voxel_key_inv(world_mean, inv_map_leaf);
+          const VoxelKey bkey = VoxelBlockMap::block_key_of(key);
+          const std::uint32_t li = VoxelBlockMap::local_index_of(key);
+          const std::uint32_t bidx = map.find_block_index(bkey);
+          if (bidx == VoxelBlockMap::kEmptyBlock) {
+            scratch.worker_missing[w].push_back(bkey);
+          }
+          const std::size_t slab = static_cast<std::size_t>(bkey.x & 7);
+          scratch.worker_slabs[w][slab].push_back(PreparedMapVoxel{
+              bkey, bidx, li,
+              CompactMapVoxel{
+                  static_cast<float>(world_mean.x), static_cast<float>(world_mean.y),
+                  static_cast<float>(world_mean.z), static_cast<float>(wc00),
+                  static_cast<float>(wc01),         static_cast<float>(wc02),
+                  static_cast<float>(wc11),         static_cast<float>(wc12),
+                  static_cast<float>(wc22),         static_cast<float>(source.weight),
+                  static_cast<float>(source.intensity)}});
+        }
+      },
+      1);
+
+  // Pass 2 (sequential, tiny): allocate only newly-seen 4x4x4 blocks so
+  // map.blocks_ never reallocates during Pass 3.
+  for (std::size_t w = 0; w < n_workers; ++w) {
+    for (const VoxelKey& bkey : scratch.worker_missing[w]) {
+      map.find_or_create_block_index(bkey);
+    }
+  }
+
+  // Pass 3 (8-slab lock-free parallel): each slab owns disjoint bkey.x & 7
+  // blocks and merges voxels in exact original order.
+  pool.run(
+      ParallelO9Scratch::kSlabs,
+      [&](std::size_t s) {
+        std::size_t local_added = 0;
+        if (newly_added != nullptr) scratch.slab_newly_added[s].clear();
+        for (std::size_t w = 0; w < n_workers; ++w) {
+          const auto& items = scratch.worker_slabs[w][s];
+          for (const auto& item : items) {
+            const std::uint32_t bidx =
+                (item.bidx != VoxelBlockMap::kEmptyBlock)
+                    ? item.bidx
+                    : map.find_block_index(item.bkey);
+            VoxelBlock& blk = map.block_at(bidx);
+            const std::uint64_t bit = 1ULL << item.li;
+            if ((blk.occ_mask & bit) == 0ULL) {
+              blk.occ_mask |= bit;
+              blk.cells[item.li] = item.val;
+              ++local_added;
+              if (newly_added != nullptr) {
+                scratch.slab_newly_added[s].push_back(
+                    {static_cast<double>(item.val.mx),
+                     static_cast<double>(item.val.my),
+                     static_cast<double>(item.val.mz)});
+              }
+              continue;
+            }
+            CompactMapVoxel* target = &blk.cells[item.li];
+            const double tw = static_cast<double>(target->weight);
+            const double sw = static_cast<double>(item.val.weight);
+            const double combined_weight = tw + sw;
+            const double inv_w = 1.0 / combined_weight;
+            const double tmx = static_cast<double>(target->mx);
+            const double tmy = static_cast<double>(target->my);
+            const double tmz = static_cast<double>(target->mz);
+            const double smx = static_cast<double>(item.val.mx);
+            const double smy = static_cast<double>(item.val.my);
+            const double smz = static_cast<double>(item.val.mz);
+            const double nmx = (tmx * tw + smx * sw) * inv_w;
+            const double nmy = (tmy * tw + smy * sw) * inv_w;
+            const double nmz = (tmz * tw + smz * sw) * inv_w;
+            const double dtx = tmx - nmx;
+            const double dty = tmy - nmy;
+            const double dtz = tmz - nmz;
+            const double dsx = smx - nmx;
+            const double dsy = smy - nmy;
+            const double dsz = smz - nmz;
+            target->c00 = static_cast<float>(
+                (tw * (static_cast<double>(target->c00) + dtx * dtx) +
+                 sw * (static_cast<double>(item.val.c00) + dsx * dsx)) * inv_w);
+            target->c01 = static_cast<float>(
+                (tw * (static_cast<double>(target->c01) + dtx * dty) +
+                 sw * (static_cast<double>(item.val.c01) + dsx * dsy)) * inv_w);
+            target->c02 = static_cast<float>(
+                (tw * (static_cast<double>(target->c02) + dtx * dtz) +
+                 sw * (static_cast<double>(item.val.c02) + dsx * dsz)) * inv_w);
+            target->c11 = static_cast<float>(
+                (tw * (static_cast<double>(target->c11) + dty * dty) +
+                 sw * (static_cast<double>(item.val.c11) + dsy * dsy)) * inv_w);
+            target->c12 = static_cast<float>(
+                (tw * (static_cast<double>(target->c12) + dty * dtz) +
+                 sw * (static_cast<double>(item.val.c12) + dsy * dsz)) * inv_w);
+            target->c22 = static_cast<float>(
+                (tw * (static_cast<double>(target->c22) + dtz * dtz) +
+                 sw * (static_cast<double>(item.val.c22) + dsz * dsz)) * inv_w);
+            target->mx = static_cast<float>(nmx);
+            target->my = static_cast<float>(nmy);
+            target->mz = static_cast<float>(nmz);
+            target->intensity = static_cast<float>(
+                (static_cast<double>(target->intensity) * tw +
+                 static_cast<double>(item.val.intensity) * sw) * inv_w);
+            target->weight = static_cast<float>(combined_weight);
+          }
+        }
+        scratch.slab_added[s] = local_added;
+      },
+      1);
+
+  std::size_t total_added = 0;
+  for (std::size_t s = 0; s < ParallelO9Scratch::kSlabs; ++s) {
+    total_added += scratch.slab_added[s];
+    if (newly_added != nullptr && !scratch.slab_newly_added[s].empty()) {
+      newly_added->insert(newly_added->end(),
+                          scratch.slab_newly_added[s].begin(),
+                          scratch.slab_newly_added[s].end());
+    }
+  }
+  map.add_voxel_count(total_added);
+}
+
 void write_map_pcd(const std::filesystem::path& path,
                    const VoxelBlockMap& map) {
   std::vector<VoxelKey> keys;
@@ -2425,8 +2618,8 @@ class Probe {
     const auto o9_start = now_ns();
     last_new_voxels_.clear();
     if (arguments_.point_to_plane) {
-      integrate_map_block(
-          source, pose, arguments_.map_leaf, block_map_,
+      integrate_map_block_parallel(
+          source, pose, arguments_.map_leaf, block_map_, pool_, o9_scratch_,
           arguments_.stream_json ? &last_new_voxels_ : nullptr);
     } else {
       integrate_map(source, pose, arguments_.map_leaf, map_,
@@ -2507,6 +2700,7 @@ class Probe {
 
   Arguments arguments_;
   WorkerPool pool_;
+  ParallelO9Scratch o9_scratch_;
   const std::vector<ImuSample>& imu_samples_;
   const std::vector<Quaternion>& orientations_;
   VoxelMap map_;

@@ -2,30 +2,31 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A pure C++17 **3D LiDAR-Inertial Odometry (LIO) and real-time mapping engine** targeting **SpacemiT K3** (8-core RISC-V `RV64GCV` + `RVA23` X100), written from scratch without ROS, Eigen, or PCL.
+A pure C++17 **3D LiDAR-Inertial Odometry (LIO) and real-time mapping engine** targeting **SpacemiT K3** (8× X100 `RV64GCV + RVA23`) and **SpacemiT K1** (8× X60 `RV64GCV + Zba/b/c/s + Zicond`), written from scratch without Eigen or PCL, with both **bare-metal C++17** and **native ROS 2 (Humble/Jazzy)** runtimes.
 
 The core SLAM pipeline and RISC-V optimizations are **sensor-agnostic** and work with mainstream 3D LiDARs via a pluggable packet-decoder interface (`include/k3_lio/lidar_source.hpp`), including **Livox Mid-360** (`--lidar mid360`), **SkylandX C01 / RoboLidar V65** (`--lidar skylandx_c01`), and arbitrary 3D LiDARs over a generic binary UDP stream (`--lidar generic`).
 
-All real-time localization and mapping run exclusively on K3's 8 X100 cores (33.2 MB peak RSS), leaving **all 8 A100 AI/vector cores 100% free** for vision and detection models.
+All real-time localization and mapping run exclusively on K3's 8 X100 cores (33.2 MB peak RSS), leaving **all 8 A100 AI/vector cores 100% free** for vision and detection models — and the same engine runs at **11.8× real-time** (`8.48 ms` P50, `0.87 mm` drift, `33.0 MB` RSS) on a **SpacemiT K1 (MUSE Pi Pro)**.
 
 ![3D Voxel Map on SpacemiT K3](docs/assets/skylandx-c01-high-precision-map.png)
 
-## Measured Benchmarks on SpacemiT K3
+## Measured Benchmarks: SpacemiT K3 vs SpacemiT K1
 
-Measured on **SpacemiT K3** (8× X100, Bianbu 4.0.8 Linux, `g++ 15.2.0`) with **SkylandX C01 / RoboLidar V65** (216k pts/s + 200 Hz IMU):
+Measured on **SpacemiT K3** (8× X100 @ 2.0 GHz, Bianbu 4.0.8, `g++ 15.2.0`) and **SpacemiT K1** (MUSE Pi Pro, 8× X60 @ 1.6 GHz, 512 KB L2/cluster, Bianbu 2.3.5, `g++ 13.2.0`) with **SkylandX C01 / RoboLidar V65** (216k pts/s + 200 Hz IMU):
 
-| Workload | Mode | Voxel Size | Latency P50 / P99 | Accuracy & Throughput |
+| Platform | Workload | Voxel Size | Latency P50 / P95 | Accuracy, Memory & Throughput |
 | --- | --- | ---: | ---: | --- |
-| Indoor static, 10 s (81,211 voxels) | 10 Hz Point-to-Plane ICP | 6 cm | **4.25 / 6.97 ms** | 1.30 mm drift, **23.3× real-time** |
-| Indoor static, 10 s (80,967 voxels) | 10 Hz 18-DoF ES-IEKF (`--deskew-se3`) | 6 cm | **4.63 / 9.33 ms** | **0.86 mm** drift, **21.6× real-time** |
-| Handheld 3-axis motion, 25 s (5,929 voxels) | 10 Hz ES-IEKF + SE(3) deskew + ZUPT | 8 cm | **1.53 / 4.16 ms** | **98.8%** convergence (247/250), **65.4× real-time** |
-| Live UDP stream, 10 s (real radar) | 10 Hz Point-to-Plane ICP | 6 cm | **5.52 ms** (1.59 ms compute) | 2.08 mm drift, 97.9% convergence |
-| Single-core RVV 1.0 kernel, 4,096 pairs | `accumulate_p2p_chunk` (FP64) | — | **147.4 µs** (scalar 702.7 µs) | **4.77×** speedup, max rel error `1.41e-15` |
-| Single-core SE(3) Pose Graph, 60 m 3D loop | 60 keyframes, 7 LM iters | — | **142.2 ms** (background) | **822.8 mm → 0.000 mm** closure (`jac_err=3.19e-10`) |
-| **ROS 2 Jazzy Node** (`live_10s`, 62k voxels) | 10 Hz ES-IEKF + RVV 1.0 + 8-core voxelizer | 6 cm | **6.00 ms** (5.77 ms LIO + 0.23 ms ROS I/O) | **0.74 mm** drift @ 4 s, **57.2 MB** RSS (**16.7× RT**) |
+| **K3 (X100)** | Indoor static 10 s, 10 Hz P2P ICP (81k voxels) | 6 cm | **4.25 / 6.97 ms** (P99) | `1.30 mm` drift, `33.2 MB` RSS, **23.3× RT** |
+| **K3 (X100)** | Indoor static 10 s, 10 Hz ES-IEKF (`--deskew-se3`) | 6 cm | **4.63 / 9.33 ms** (P99) | **`0.86 mm`** drift, `33.2 MB` RSS, **21.6× RT** |
+| **K3 (X100)** | Handheld 3-axis 25 s, 10 Hz ES-IEKF + ZUPT | 8 cm | **1.53 / 4.16 ms** (P99) | **`98.8%`** conv (247/250), **65.4× RT** |
+| **K3 (X100)** | **Native ROS 2 Jazzy Node** (`live_10s`, 62k voxels) | 6 cm | **6.00 ms** (`5.77` LIO + `0.23` ROS) | **`0.74 mm`** drift @ 4 s, `57.2 MB` RSS, **16.7× RT** |
+| **K1 (X60)** | Indoor static 10 s, 10 Hz ES-IEKF (`--deskew-se3`, 81k vox) | 6 cm | **8.48 / 9.39 ms** | **`0.87 mm`** drift, `33.0 MB` RSS, **11.8× RT** |
+| **K1 (X60)** | Indoor static 10 s, 5 Hz ES-IEKF (81k voxels) | 6 cm | **14.66 / 20.18 ms** | **`0.62 mm`** drift, `38.6 MB` RSS, **13.6× RT** |
+| **K1 (X60)** | Handheld 3-axis 25 s, 10 Hz ES-IEKF + ZUPT | 8 cm | **2.43 / 3.43 ms** | `10.3 MB` RSS, **41.2× RT** |
+| **K3 / K1** | Single-core RVV 1.0 `accumulate_p2p_chunk` (4,096 pairs) | — | **147.4 µs** (K3) / **413.1 µs** (K1) | **4.77×** (K3) / **2.28×** (K1), `rel_err=1.41e-15` |
+| **K3 / K1** | Single-core SE(3) Pose Graph (60 m 3D loop, 7 LM iters) | — | **142.2 ms** (K3) / **387.8 ms** (K1) | **`822.8 mm → 0.000 mm`** closure |
 
-- **Memory footprint**: **33.2 MB** peak Max RSS at 6 cm / 81k voxels (0.21% of K3's 16 GB RAM).
-- **K3 X100 hardware probe**: `tools/k3_uarch_probe.cpp` measures L1D/L2/DDR latency & bandwidth, dual-cluster coherency, `futex` vs `Zihintpause` barrier cost, and RVV 1.0 throughput. See [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md).
+- **Hardware micro-characterization**: `tools/k3_uarch_probe.cpp` measures L1D/L2/DDR latency & bandwidth, dual-cluster coherency, `futex` vs `Zihintpause` barrier cost, and RVV 1.0 throughput. See [docs/K3_X100_UARCH.md](docs/K3_X100_UARCH.md) and [docs/K1_VS_K3_UARCH.md](docs/K1_VS_K3_UARCH.md).
 
 ## Architecture & Key Optimizations
 
