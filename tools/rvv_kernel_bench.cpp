@@ -588,6 +588,70 @@ bool test_loop_closure_scan_to_submap() {
   return ok;
 }
 
+bool test_centripetal_and_async_loop_rebuild() {
+  using namespace k3_lio;
+  // 1. Centripetal acceleration lever-arm compensation:
+  // Pure rotation about LiDAR center L at omega = (0, 0, 2.0) rad/s with IMU at
+  // r = (0.0189, 0.02464, -0.0535) m. True LiDAR-center acceleration is 0, so
+  // IMU measures specific force a_I = (0, 0, g) + omega x (omega x r).
+  const Vec3 r{0.01890, 0.02464, -0.05350};
+  const Vec3 omega{0.0, 0.0, 2.0};
+  const Vec3 cent = cross(omega, cross(omega, r));
+  std::vector<ImuSample> imu;
+  // 0.3 s static init (0..0.3 s)
+  for (int i = 0; i <= 60; ++i) {
+    imu.push_back({static_cast<std::uint64_t>(i) * 5000000ULL,
+                   {0.0, 0.0, 0.0}, {0.0, 0.0, 9.80665}});
+  }
+  // 0.5 s pure Z-axis rotation at 2 rad/s (0.3..0.8 s)
+  for (int i = 61; i <= 160; ++i) {
+    imu.push_back({static_cast<std::uint64_t>(i) * 5000000ULL,
+                   omega, add({0.0, 0.0, 9.80665}, cent)});
+  }
+  LioIekf iekf_comp;
+  iekf_comp.set_lever_arm(r);
+  iekf_comp.initialize(imu, 0.25, 9.80665, true, false);
+  const Pose p_comp = iekf_comp.propagate(305000000ULL, 800000000ULL, imu);
+
+  LioIekf iekf_nocomp;
+  iekf_nocomp.initialize(imu, 0.25, 9.80665, true, false);
+  const Pose p_nocomp = iekf_nocomp.propagate(305000000ULL, 800000000ULL, imu);
+
+  const double err_comp_mm = norm(p_comp.translation) * 1000.0;
+  const double err_nocomp_mm = norm(p_nocomp.translation) * 1000.0;
+  const bool cent_ok = (err_comp_mm < 1.0e-9) && (err_nocomp_mm > 10.0);
+
+  // 2. AsyncLoopClosureWorker non-blocking enqueue + trajectory refresh + map rebuild
+  LoopClosureConfig cfg;
+  cfg.keyframe_dist_m = 0.2;
+  cfg.min_index_gap = 10;
+  cfg.min_time_gap_s = 1.0;
+  cfg.search_radius_m = 3.0;
+  cfg.submap_half_window = 2;
+  cfg.submap_leaf_m = 0.25;
+  AsyncLoopClosureWorker worker(cfg);
+  worker.start();
+  const auto enq_t0 = std::chrono::steady_clock::now();
+  for (std::size_t i = 0; i < 5; ++i) {
+    Pose p{{1.0, 0.0, 0.0, 0.0}, {static_cast<double>(i) * 0.5, 0.0, 0.0}};
+    worker.enqueue(i * 10U, i * 1000000000ULL, p, {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}});
+  }
+  const double enq_us = std::chrono::duration<double, std::micro>(
+                            std::chrono::steady_clock::now() - enq_t0)
+                            .count();
+  worker.finish_and_join();
+  VoxelBlockMap rebuilt;
+  worker.manager().rebuild_block_map(rebuilt, 0.25);
+  const bool async_ok = (worker.manager().keyframe_count() == 5U) &&
+                        (rebuilt.size() >= 5U) && (enq_us < 5000.0);
+
+  const bool ok = cent_ok && async_ok;
+  std::printf("[%-4s] Centripetal Lever Arm & Async Loop Rebuild: cent_err=%.2e mm (uncomp=%.1f mm) | async_enq=%.1f us rebuilt_vox=%zu\n",
+              ok ? "PASS" : "FAIL", err_comp_mm, err_nocomp_mm, enq_us,
+              rebuilt.size());
+  return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -601,6 +665,7 @@ int main() {
   all_ok &= test_se3_deskew_lever_arm_exactness();
   all_ok &= test_se3_pose_graph_60m_loop();
   all_ok &= test_loop_closure_scan_to_submap();
+  all_ok &= test_centripetal_and_async_loop_rebuild();
   std::printf("=== RESULT: %s ===\n", all_ok ? "ALL PASSED" : "FAILED");
   return all_ok ? 0 : 1;
 }

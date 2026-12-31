@@ -53,7 +53,8 @@ inline void propagate_imu_trajectory_se3(
     const Quaternion& R0, const Vec3& p0, const Vec3& v0,
     const Vec3& bg, const Vec3& ba, const Vec3& g_world, double accel_scale,
     const std::vector<ImuSample>& imu_samples,
-    std::vector<Se3PoseSample>& out_traj) {
+    std::vector<Se3PoseSample>& out_traj,
+    const Vec3& lever_arm_imu_in_lidar = {}) {
   out_traj.clear();
   if (t_end_ns <= t_start_ns) {
     out_traj.push_back({t_start_ns, R0, p0, v0, Vec3{}, Vec3{}});
@@ -90,8 +91,9 @@ inline void propagate_imu_trajectory_se3(
       const Vec3 omega = subtract(scale(add(prev_g, curr_g), 0.5), bg);
       const Quaternion R_next =
           normalized(multiply(R, rotation_from_vector(scale(omega, dt))));
-      const Vec3 a0 = rotate(R, subtract(prev_a, ba));
-      const Vec3 a1 = rotate(R_next, subtract(curr_a, ba));
+      const Vec3 centripetal = cross(omega, cross(omega, lever_arm_imu_in_lidar));
+      const Vec3 a0 = rotate(R, subtract(subtract(prev_a, ba), centripetal));
+      const Vec3 a1 = rotate(R_next, subtract(subtract(curr_a, ba), centripetal));
       const Vec3 a_world = add(scale(add(a0, a1), 0.5), g_world);
 
       // Update knot's forward segment acceleration & omega so interpolation

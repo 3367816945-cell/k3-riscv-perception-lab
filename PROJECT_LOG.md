@@ -308,3 +308,15 @@
   - `SE(3) Deskew + 6.2cm Lever Arm`: `exact_err=5.48e-15 m` (wrong sign `16.6 mm`, rotation-only `331.3 mm`).
   - `SE(3) Pose Graph (60m 3D multi-floor loop)`: `jac_err=3.19e-10`, **`822.8 mm → 0.000 mm`** in 7 LM iterations (**`142.21 ms`** on single K3 X100 core).
   - `End-to-End Loop Closure (Scan-to-Submap ICP + SE(3) PGO)`: **`91.4 mm → 3.86 mm`** (`inliers=69%`, `rms=3.37 mm`).
+
+## Phase 16 — Production Hardening: Async Loop-Closure Thread, Global Map Rebuild, Centripetal Lever-Arm Compensation & Live UDP ES-IEKF
+
+- **Closed All 4 Architectural Gaps**:
+  1. **Live UDP Full-Stack Parity**: Wired `ImuCalibration`, live `imu_samples` ingestion, lazy `LioIekf` initialization, and per-point `offset_ns` into `run_live_udp()` so live UDP runs the exact same 18-DoF ES-IEKF + backward SE(3) deskew pipeline as offline replay.
+  2. **Centripetal Lever-Arm Compensation**: Subtracted $\omega \times (\omega \times t_{LI})$ in `LioIekf::propagate()` and `propagate_imu_trajectory_se3()` to remove IMU centripetal acceleration bias at the LiDAR optical center without shifting the ICP frame.
+  3. **Global Trajectory Refresh & Map Rebuild**: Added `LoopClosureManager::correct_frame_pose()` (SE(3) SLERP/linear interpolation between bracketing keyframes) and `rebuild_block_map()`, invoked automatically on completion (`finalize_loop_closure()`).
+  4. **Asynchronous Background Loop-Closure Thread**: Added `AsyncLoopClosureWorker` (`include/k3_lio/loop_closure.hpp`) so front-end 10 Hz LIO enqueues keyframes in `~1 µs` with zero blocking during SE(3) pose-graph optimization.
+- **K3 Real-Board Verification (`10/10 ALL PASSED`)**:
+  - `Centripetal Lever Arm & Async Loop Rebuild`: `cent_err=6.53e-13 mm` (uncompensated `14.8 mm`), `async_enq=5.2 us` (5 keyframes), `rebuilt_vox=10`.
+  - `calib_25s` (`skylandx_c01.json` 6.2 cm lever arm + `--deskew-se3 --loop-closure`): **`98.8%` (247/250)**, `iters=981`, `vox=5929`, compute P50 = **`0.87 ms`** (total `1.63 ms`).
+  - Live powered-on SkylandX C01 UDP (`--live-udp 192.168.100.150 --lidar skylandx_c01 --calib skylandx_c01.json --high-precision --frame-ms 100 --lio-iekf --align-gravity --zupt --deskew-se3 --loop-closure --seconds 5`): 50 frames, 6,541 voxels, compute P50 = **`1.50 ms`** (total `6.66 ms`), 5 s drift **`1.57 mm`**.

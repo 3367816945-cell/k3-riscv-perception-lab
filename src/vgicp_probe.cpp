@@ -1836,9 +1836,31 @@ class Probe {
     } else {
       map_.reserve(arguments_.map_leaf <= 0.10 ? 131072U : 16384U);
     }
-    if (arguments_.lio_iekf) {
+    if (arguments_.lio_iekf && !imu_samples_.empty()) {
+      iekf_.set_lever_arm(arguments_.t_imu_in_lidar);
       iekf_.initialize(imu_samples_, arguments_.estimate_gyro_bias_s, 9.80665,
                        arguments_.align_gravity, arguments_.zupt);
+    }
+  }
+
+  void ensure_iekf_initialized() {
+    if (arguments_.lio_iekf && !iekf_.initialized() && !imu_samples_.empty()) {
+      iekf_.set_lever_arm(arguments_.t_imu_in_lidar);
+      iekf_.initialize(imu_samples_, arguments_.estimate_gyro_bias_s, 9.80665,
+                       arguments_.align_gravity, arguments_.zupt);
+    }
+  }
+
+  void finalize_loop_closure(std::vector<FrameMetrics>& frame_metrics) {
+    if (!arguments_.loop_closure) return;
+    loop_worker_.finish_and_join();
+    const auto& mgr = loop_worker_.manager();
+    if (mgr.loop_count() == 0U) return;
+    for (auto& m : frame_metrics) {
+      m.pose = mgr.correct_frame_pose(m.index, m.pose);
+    }
+    if (arguments_.point_to_plane) {
+      mgr.rebuild_block_map(block_map_, arguments_.map_leaf);
     }
   }
 
@@ -1874,11 +1896,12 @@ class Probe {
               previous_frame_start_ns_, frame.end_ns, pose.rotation,
               pose.translation, iekf_.velocity(), iekf_.gyro_bias(),
               iekf_.accel_bias(), iekf_.gravity(), iekf_.accel_scale(),
-              imu_samples_, se3_traj_);
+              imu_samples_, se3_traj_, arguments_.t_imu_in_lidar);
           const Quaternion R_end = se3_traj_.back().R;
           const Vec3 p_end = se3_traj_.back().p;
-          const k3_lio::LidarImuExtrinsic ext{
-              identity3(), scale(arguments_.t_imu_in_lidar, -1.0)};
+          // se3_traj_ is directly the LiDAR-center trajectory (centripetal
+          // acceleration from lever arm already removed in propagation).
+          const k3_lio::LidarImuExtrinsic ext{identity3(), Vec3{}};
           pool_.run(frame.points.size(), [&](std::size_t idx) {
             const std::uint64_t pt_ts =
                 frame.start_ns +
@@ -2414,16 +2437,11 @@ class Probe {
     metrics.logical_bytes[9] += source.size() * 80U;
     metrics.target_voxels = map_size();
 
-    if (arguments_.loop_closure && loop_manager_.should_add_keyframe(pose)) {
+    if (arguments_.loop_closure && loop_worker_.should_enqueue(pose)) {
       std::vector<Vec3> kf_pts;
       kf_pts.reserve(source.size());
       for (const auto& sv : source) kf_pts.push_back(sv.mean);
-      Pose corrected = pose;
-      if (loop_manager_.add_keyframe_and_check_loop(
-              frame.start_ns, pose, std::move(kf_pts), corrected)) {
-        pose = corrected;
-        metrics.pose = pose;
-      }
+      loop_worker_.enqueue(frame.index, ref_ts_ns, pose, std::move(kf_pts));
     }
 
     if (has_previous_pose_ && frames_integrated_ > arguments_.init_frames) {
@@ -2497,7 +2515,7 @@ class Probe {
   ParallelVoxelScratch o1_parallel_scratch_;
   LioIekf iekf_;
   std::vector<k3_lio::Se3PoseSample> se3_traj_;
-  k3_lio::LoopClosureManager loop_manager_;
+  k3_lio::AsyncLoopClosureWorker loop_worker_;
   std::size_t frames_integrated_{0};
   Pose previous_pose_{};
   std::uint64_t previous_frame_start_ns_{0};
@@ -2841,7 +2859,7 @@ int bind_udp_socket(const std::string& host, std::uint16_t port) {
   return fd;
 }
 
-int run_live_udp(const Arguments& args) {
+int run_live_udp(const Arguments& args, const ImuCalibration& calib) {
   const k3_lio::LidarProfileSpec profile =
       k3_lio::parse_lidar_profile(args.lidar_profile);
   auto decoder = k3_lio::make_udp_decoder(profile);
@@ -2913,6 +2931,7 @@ int run_live_udp(const Arguments& args) {
                 << std::flush;
     }
     frame.points.clear();
+    frame.point_offset_ns.clear();
     frame.index = 0;
     frame.start_ns = 0;
     frame.end_ns = 0;
@@ -2938,8 +2957,22 @@ int run_live_udp(const Arguments& args) {
       if (n > 0 &&
           decoder->decode_imu(buf.data(), static_cast<std::size_t>(n),
                               imu_pkt)) {
-        const std::uint64_t ts_ns = imu_pkt.timestamp_ns;
-        const Vec3 g = imu_pkt.gyro_rad_s;
+        const std::int64_t offset_ns =
+            static_cast<std::int64_t>(std::llround(calib.time_offset_s * 1.0e9));
+        const std::uint64_t ts_ns =
+            (offset_ns >= 0 || imu_pkt.timestamp_ns > static_cast<std::uint64_t>(-offset_ns))
+                ? static_cast<std::uint64_t>(
+                      static_cast<std::int64_t>(imu_pkt.timestamp_ns) + offset_ns)
+                : imu_pkt.timestamp_ns;
+        const Vec3 g = calib.loaded
+                           ? mat3_vec(calib.r_imu_to_lidar, imu_pkt.gyro_rad_s)
+                           : imu_pkt.gyro_rad_s;
+        const Vec3 a = calib.loaded
+                           ? mat3_vec(calib.r_imu_to_lidar, imu_pkt.acc_m_s2)
+                           : imu_pkt.acc_m_s2;
+        if (imu_samples.empty() || ts_ns >= imu_samples.back().timestamp_ns) {
+          imu_samples.push_back({ts_ns, g, a});
+        }
         if (imu_start_ns == 0U) imu_start_ns = ts_ns;
         if (!gyro_bias_locked) {
           gyro_bias_sum = add(gyro_bias_sum, g);
@@ -2949,6 +2982,7 @@ int run_live_udp(const Arguments& args) {
             gyro_bias =
                 scale(gyro_bias_sum, 1.0 / static_cast<double>(gyro_bias_count));
             gyro_bias_locked = true;
+            probe.ensure_iekf_initialized();
           }
         }
         const Vec3 g_corr = gyro_bias_locked ? subtract(g, gyro_bias) : Vec3{};
@@ -3006,7 +3040,14 @@ int run_live_udp(const Arguments& args) {
             continue;
           }
         }
-        if (args.deskew && has_imu) {
+        if (args.deskew_se3) {
+          const std::uint64_t pt_ts = ts_ns + static_cast<std::uint64_t>(gp.offset_ns);
+          const std::uint32_t off =
+              pt_ts >= frame.start_ns
+                  ? static_cast<std::uint32_t>(pt_ts - frame.start_ns)
+                  : 0U;
+          frame.point_offset_ns.push_back(off);
+        } else if (args.deskew && has_imu) {
           pt = rotate(rel, pt);
         }
         frame.points.push_back({pt, static_cast<double>(gp.intensity)});
@@ -3016,6 +3057,7 @@ int run_live_udp(const Arguments& args) {
     }
   }
   flush_frame();
+  probe.finalize_loop_closure(frame_metrics);
   ::close(pt_fd);
   ::close(imu_fd);
 
@@ -3159,7 +3201,7 @@ int main(int argc, char** argv) {
     }
     if (!args.live_udp_host.empty()) {
 #if defined(__linux__)
-      return run_live_udp(args);
+      return run_live_udp(args, calib);
 #else
       throw std::runtime_error("--live-udp is only supported on Linux / K3");
 #endif
@@ -3359,6 +3401,7 @@ int main(int argc, char** argv) {
       frame.o0_ns += now_ns() - deskew_start;
     }
     process_frame();
+    probe.finalize_loop_closure(frame_metrics);
 
     write_metrics(args.output / "frames.csv", frame_metrics);
     write_iterations(args.output / "iterations.csv",

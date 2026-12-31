@@ -39,6 +39,12 @@ class VoxelBlockMap {
   std::size_t size() const { return voxel_count_; }
   std::size_t block_count() const { return blocks_.size(); }
 
+  void clear() {
+    slots_.clear();
+    blocks_.clear();
+    voxel_count_ = 0U;
+  }
+
   void reserve_blocks(std::size_t expected_blocks) {
     if (expected_blocks == 0U) return;
     blocks_.reserve(expected_blocks);

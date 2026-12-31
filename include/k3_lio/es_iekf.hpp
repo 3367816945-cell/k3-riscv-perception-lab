@@ -87,6 +87,8 @@ class LioIekf {
   Vec3 accel_bias() const { return ba_; }
   double accel_scale() const { return accel_scale_; }
   std::size_t zupt_triggers() const { return zupt_triggers_; }
+  void set_lever_arm(const Vec3& t_imu_in_lidar) { lever_arm_ = t_imu_in_lidar; }
+  Vec3 lever_arm() const { return lever_arm_; }
   void set_velocity_for_test(const Vec3& v) { v_ = v; }
 
   Pose propagate(std::uint64_t from_ns, std::uint64_t to_ns,
@@ -120,8 +122,11 @@ class LioIekf {
         ++imu_steps;
         const Quaternion R_next =
             normalized(multiply(R_, rotation_from_vector(scale(omega, dt))));
-        const Vec3 a0 = rotate(R_, subtract(prev_a, ba_));
-        const Vec3 a1 = rotate(R_next, subtract(curr_a, ba_));
+        // Subtract centripetal acceleration w x (w x r) to express specific
+        // force at the LiDAR optical center L when IMU sits at r = t_imu_in_lidar.
+        const Vec3 centripetal = cross(omega, cross(omega, lever_arm_));
+        const Vec3 a0 = rotate(R_, subtract(subtract(prev_a, ba_), centripetal));
+        const Vec3 a1 = rotate(R_next, subtract(subtract(curr_a, ba_), centripetal));
         const Vec3 acc_w = add(scale(add(a0, a1), 0.5), g_);
         p_ = add(p_, add(scale(v_, dt), scale(acc_w, 0.5 * dt * dt)));
         v_ = add(v_, scale(acc_w, dt));
@@ -373,6 +378,7 @@ class LioIekf {
   Vec3 bg_{};
   Vec3 ba_{};
   Vec3 g_{0.0, 0.0, -9.80665};
+  Vec3 lever_arm_{};
   Quaternion pred_R_{};
   Vec3 pred_p_{};
   std::array<std::array<double, 18>, 18> P_{};
