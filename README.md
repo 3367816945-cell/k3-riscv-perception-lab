@@ -23,6 +23,7 @@ Measured on **SpacemiT K3** (8× X100 @ 2.0 GHz, Bianbu 4.0.8, `g++ 15.2.0`) and
 | **K1 (X60)** | Indoor static 10 s, 10 Hz ES-IEKF (`--deskew-se3`, 81k vox) | 6 cm | **8.48 / 9.39 ms** | **`0.87 mm`** drift, `33.0 MB` RSS, **11.8× RT** |
 | **K1 (X60)** | Indoor static 10 s, 5 Hz ES-IEKF (81k voxels) | 6 cm | **14.66 / 20.18 ms** | **`0.62 mm`** drift, `38.6 MB` RSS, **13.6× RT** |
 | **K1 (X60)** | Handheld 3-axis 25 s, 10 Hz ES-IEKF + ZUPT | 8 cm | **2.43 / 3.43 ms** | `10.3 MB` RSS, **41.2× RT** |
+| **K1 (X60)** | **Live UDP stream 10 s** (real C01, 10 Hz ES-IEKF) | 6 cm | **4.47 / 5.06 ms** (compute) | `3.63 mm` drift, **`9.7 MB`** RSS, **22.4× RT** |
 | **K3 / K1** | Single-core RVV 1.0 `accumulate_p2p_chunk` (4,096 pairs) | — | **147.4 µs** (K3) / **413.1 µs** (K1) | **4.77×** (K3) / **2.28×** (K1), `rel_err=1.41e-15` |
 | **K3 / K1** | Single-core SE(3) Pose Graph (60 m 3D loop, 7 LM iters) | — | **142.2 ms** (K3) / **387.8 ms** (K1) | **`822.8 mm → 0.000 mm`** closure |
 
